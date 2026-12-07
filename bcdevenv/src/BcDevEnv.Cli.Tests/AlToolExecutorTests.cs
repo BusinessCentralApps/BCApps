@@ -867,13 +867,15 @@ public class AlToolExecutorTests
         var resetProcedure = AlProcedure(reset, @"procedure Reset\(StartPermissionsMock: Boolean; FullAccessBase: Boolean\)");
         var resetCode = Regex.Replace(resetProcedure, @"(?m)^\s*//[^\r\n]*\r\n", "").TrimEnd();
 
-        // Stop the mock and record its base, restore 9178, commit, System Application Test Library resets, 130301, set up
-        // the mock, 132553, and the last error cleared last, so no earlier test codeunit (or the state probe) leaves one.
-        Assert.Matches(@"^\s+var\s+AppAreaSetupReset: Codeunit ""BcDevEnv App Area Setup Reset"";\s+begin\s+" +
+        // Stop the mock and record its base, restore 9178, commit, System Application Test Library resets, the work date,
+        // 130301, set up the mock, 132553, and the last error cleared last, so no earlier test codeunit (or the state probe)
+        // leaves one.
+        Assert.Matches(@"^\s+var\s+AppAreaSetupReset: Codeunit ""BcDevEnv App Area Setup Reset"";\s+WorkDateReset: Codeunit ""BcDevEnv Work Date Reset"";\s+begin\s+" +
             @"OnStopPermissionsMockAndRecordBase\(StartPermissionsMock, FullAccessBase\);\s+" +
             @"AppAreaSetupReset\.Restore\(\);\s+" +
             @"Commit\(\);\s+" +
             @"OnResetSingleInstanceState\(\);\s+" +
+            @"WorkDateReset\.Restore\(\);\s+" +
             @"RunIfPresent\(130301\);\s+" +
             @"OnSetUpPermissionsMock\(StartPermissionsMock, FullAccessBase\);\s+" +
             @"RunIfPresent\(132553\);\s+" +
@@ -887,7 +889,7 @@ public class AlToolExecutorTests
             "OnSetUpPermissionsMock(StartPermissionsMock: Boolean; FullAccessBase: Boolean)",
             "OnRestartStoppedPermissionsMock(var Restarted: Boolean)",
             "OnGetPermissionsMockState(var Started: Boolean; var Handled: Boolean)",
-            "OnGetCompiledParts(var PermissionsMockPart: Boolean; var ApplicationTestLibraryPart: Boolean; var SystemApplicationTestLibraryPart: Boolean)",
+            "OnGetCompiledParts(var PermissionsMockPart: Boolean; var ApplicationTestLibraryPart: Boolean; var SystemApplicationTestLibraryPart: Boolean; var TestLibrariesPart: Boolean)",
         })
             Assert.Contains($"    [InternalEvent(false)]\r\n    local procedure {publisher}\r\n    begin\r\n    end;", reset);
 
@@ -911,6 +913,33 @@ public class AlToolExecutorTests
     }
 
     [Fact]
+    public void The_test_libraries_part_adds_the_full_access_base_on_the_first_add_of_a_test_method_unless_it_pushed_a_set()
+    {
+        var part = ReadRunnerSource(@"testrunner-optional\TestLibraries\BcDevEnvLazyPermissionBase.Codeunit.al");
+
+        Assert.Matches(@"codeunit 50113 ""BcDevEnv Lazy Perm\. Base""\r\n\{\r\n    Access = Internal;\r\n    SingleInstance = true;\r\n    InherentPermissions = X;", part);
+        // Armed only by a state reset that starts the mock with the D365 Full Access base; every reset forgets the last method.
+        Assert.Matches(@"^\s+begin\s+Armed := StartPermissionsMock and FullAccessBase;\s+LastMethodKey := '';\s*$", SubscriberBody(part, "OnSetUpPermissionsMock"));
+        Assert.Contains("TestLibrariesPart := true;", SubscriberBody(part, "OnGetCompiledParts"));
+
+        string LowerPermissionsSubscriber(string eventName) => AlProcedure(part,
+            @"\[EventSubscriber\(ObjectType::Codeunit, Codeunit::""Library - Lower Permissions"", " + eventName + @", '', false, false\)\]\r\n    local procedure \w+\(\)");
+        // A pushed set replaces the base, as under the Test Runner: the method's later adds do not add it.
+        Assert.Matches(@"^\s+begin\s+if Armed then\s+LastMethodKey := CurrentTestMethodKey\(\);\s*$", LowerPermissionsSubscriber("OnAfterPushPermissionSet"));
+        Assert.Matches(@"begin\s+if not Armed then\s+exit;\s+MethodKey := CurrentTestMethodKey\(\);\s+if MethodKey = LastMethodKey then\s+exit;\s+" +
+            @"LastMethodKey := MethodKey;\s+AssignBase\(\);\s*$", LowerPermissionsSubscriber("OnAfterAddPermissionSet"));
+
+        // The sets of 130302 through Permissions Mock (no helper of its own: a new one clears the session's sets), All
+        // Objects first so that the later calls have Execute permission under the set the test added.
+        Assert.Matches(@"begin\s+PermissionsMock\.Assign\(AllObjectsTok\);\s+PermissionsMock\.Assign\(FullAccessTok\);\s+PermissionsMock\.Assign\(TestTablesTok\);\s+" +
+            @"PermissionsMock\.Assign\(BasicTok\);\s+if PermissionSet\.Get\(LocalTok\) then\s+PermissionsMock\.Assign\(LocalTok\);\s*$",
+            AlProcedure(part, @"local procedure AssignBase\(\)"));
+        foreach (var (token, value) in new[] { ("AllObjectsTok", "All Objects"), ("FullAccessTok", "D365 Full Access"), ("TestTablesTok", "Test Tables"), ("BasicTok", "D365 Basic"), ("LocalTok", "LOCAL") })
+            Assert.Contains($"{token}: Label '{value}', Locked = true;", part);
+        Assert.DoesNotMatch(@"DotNet|\.Start\(\)|\.Stop\(\)|\.Set\(|ClearAssignments", Regex.Replace(part, @"//[^\r\n]*", ""));
+    }
+
+    [Fact]
     public void The_runner_source_has_no_custom_preprocessor_directives_and_the_core_no_test_library_references()
     {
         // BCApps' TestPreprocessorSymbols allows only CLEAN symbols in *.al; the optional parts are folders instead.
@@ -918,12 +947,17 @@ public class AlToolExecutorTests
         var files = new[] { "testrunner", "testrunner-optional" }
             .SelectMany(folder => Directory.EnumerateFiles(Path.Combine(root, folder), "*.al", SearchOption.AllDirectories))
             .ToList();
-        Assert.Equal(3, files.Count(file => file.Contains("testrunner-optional", StringComparison.Ordinal)));
+        Assert.Equal(4, files.Count(file => file.Contains("testrunner-optional", StringComparison.Ordinal)));
         foreach (var file in files)
-            Assert.DoesNotMatch(@"(?m)^\s*#\s*(if|elif|elseif|else|endif|define|undef|region|endregion|pragma)\b", File.ReadAllText(file));
+        {
+            var text = File.ReadAllText(file);
+            Assert.DoesNotMatch(@"(?m)^\s*#\s*(if|elif|elseif|else|endif|define|undef|region|endregion)\b", text);
+            // Only the obsolete-pending "Permission Set" warning is suppressed, as Permissions Mock does.
+            Assert.DoesNotMatch(@"(?m)^\s*#\s*pragma\b(?! warning (disable|restore) AL0432\r?$)", text);
+        }
 
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "testrunner"), "*.al", SearchOption.AllDirectories))
-            Assert.DoesNotMatch(@"using System\.TestLibraries\.|Codeunit ""(Permissions Mock|Library - Random|Library - Test Initialize|Library - Notification Mgt\.|Environment Info Test Library|Azure Key Vault Test Library)""", File.ReadAllText(file));
+            Assert.DoesNotMatch(@"using System\.TestLibraries\.|Codeunit ""(Permissions Mock|Library - Random|Library - Test Initialize|Library - Notification Mgt\.|Library - Lower Permissions|Environment Info Test Library|Azure Key Vault Test Library)""", File.ReadAllText(file));
     }
 
     private static string BcDevEnvSourceRoot()

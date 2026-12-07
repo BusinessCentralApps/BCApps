@@ -40,6 +40,11 @@ $script:DefaultTestExecutor = 'altool'
 $script:AlToolPackageId = 'microsoft.dynamics.businesscentral.development.tools'
 $script:DefaultAlToolVersion = '30.0.44.47290-beta'
 $script:DefaultAppTestTimeoutMinutes = 240
+# Test codeunits per AL tool runtests call (bcdevenv run-tests --altool-batch-size): every call is a new AL tool
+# process with its own client session, so 1 runs every test codeunit in a fresh session (about 1-6 s more per
+# codeunit). The CLI's default and maximum (one state reset method per codeunit of a batch).
+$script:DefaultAlToolBatchSize = 20
+$script:MaxAlToolBatchSize = 50
 # Permissions Mock (src/Tools/Test Framework/Test Libraries/Permissions Mock). When it is installed, the
 # BcDevEnv Test Runner is compiled with its Permissions Mock part (bcdevenv/testrunner-optional/PermissionsMock),
 # against Permissions Mock, so its state reset can start and stop the mock.
@@ -57,6 +62,12 @@ $script:ApplicationTestLibraryPart = 'ApplicationTestLibrary'
 # before every test codeunit.
 $script:SystemApplicationTestLibraryAppId = '9856ae4f-d1a7-46ef-89bb-6ef056398228'
 $script:SystemApplicationTestLibraryPart = 'SystemApplicationTestLibrary'
+# Tests-TestLibraries (src/Layers/W1/Tests/TestLibraries, which brings Permissions Mock). When it is installed, the
+# runner is also compiled with its Tests-TestLibraries part, whose lazy permission base adds the D365 Full Access
+# base of 130302 on a test method's first "Library - Lower Permissions".AddPermissionSet: the server clears the
+# permissions mock's assignments after every test method, so the base of the state reset never reaches it.
+$script:TestLibrariesAppId = '5d86850b-0d76-4eca-bd7b-951ad998e997'
+$script:TestLibrariesPart = 'TestLibraries'
 # Source of t2embed.dll (font embedding, needed to render reports as PDF), which Windows Server Core
 # lacks: the install archive of the official Business Central images (nav-docker generic/Run/SetupUrls.ps1
 # $navDockerInstallUrl; navinstall.ps1 copies its Install\t2embed.dll into System32 when missing).
@@ -1463,10 +1474,12 @@ function Write-BcDevEnvMask {
 <#
 .SYNOPSIS
     Resolves the test executor: action inputs win over the AL-Go settings bcdevenvTestExecutor,
-    bcdevenvAlToolVersion, bcdevenvAppTestTimeoutMinutes, bcdevenvTestPermissionsMock and
-    bcdevenvTestStateProbe, which win over the defaults (altool, the pinned AL tool version, 240 minutes
-    per test app and pass, permissions mock on, state probe off).
+    bcdevenvAlToolVersion, bcdevenvAppTestTimeoutMinutes, bcdevenvAlToolBatchSize, bcdevenvTestPermissionsMock
+    and bcdevenvTestStateProbe, which win over the defaults (altool, the pinned AL tool version, 240 minutes
+    per test app and pass, 20 test codeunits per AL tool call, permissions mock on, state probe off).
 .DESCRIPTION
+    AlToolBatchSize (altool executor only): test codeunits per AL tool runtests call, 1 to 50; every call is a
+    new client session, so 1 runs every test codeunit in a fresh session.
     PermissionsMock (altool executor only): the state reset that runs before every test codeunit starts
     the permissions mock (true / on; without assignments for codeunits whose TestPermissions is Disabled,
     otherwise with the D365 Full Access base of codeunit 130302) or stops it (false / off).
@@ -1479,6 +1492,7 @@ function Get-BcDevEnvTestExecutorSettings {
         [AllowEmptyString()] [string] $Executor = '',
         [AllowEmptyString()] [string] $AlToolVersion = '',
         [AllowEmptyString()] [string] $AppTimeoutMinutes = '',
+        [AllowEmptyString()] [string] $AlToolBatchSize = '',
         [AllowEmptyString()] [string] $PermissionsMock = '',
         [AllowEmptyString()] [string] $StateProbe = ''
     )
@@ -1505,6 +1519,16 @@ function Get-BcDevEnvTestExecutorSettings {
             throw "Invalid test timeout '$AppTimeoutMinutes' (minutes per test app and pass). Expected a positive integer."
         }
         $timeout = $parsed
+    }
+
+    if ([string]::IsNullOrWhiteSpace($AlToolBatchSize)) { $AlToolBatchSize = [string](Get-BcDevEnvSetting -Settings $Settings -Name 'bcdevenvAlToolBatchSize' -Default '') }
+    $batchSize = $script:DefaultAlToolBatchSize
+    if (-not [string]::IsNullOrWhiteSpace($AlToolBatchSize)) {
+        $parsed = 0
+        if (-not [int]::TryParse($AlToolBatchSize.Trim(), [ref]$parsed) -or $parsed -le 0 -or $parsed -gt $script:MaxAlToolBatchSize) {
+            throw "Invalid AL tool batch size '$AlToolBatchSize' (bcdevenvAlToolBatchSize, test codeunits per AL tool call). Expected an integer from 1 to $($script:MaxAlToolBatchSize)."
+        }
+        $batchSize = $parsed
     }
 
     if ([string]::IsNullOrWhiteSpace($PermissionsMock)) {
@@ -1535,6 +1559,7 @@ function Get-BcDevEnvTestExecutorSettings {
         Executor          = $Executor
         AlToolVersion     = $AlToolVersion
         AppTimeoutMinutes = $timeout
+        AlToolBatchSize   = $batchSize
         PermissionsMock   = $mock
         StateProbe        = $probe
     }
@@ -1619,7 +1644,8 @@ exit 1
 .DESCRIPTION
     With -Executor altool the BcDevEnvTestRunner still selects the tests (test type, isolation pass,
     DisabledTests) and the AL tool (-AlToolPath, run with -DotnetPath) executes them through the
-    development endpoint on -DevPort, within -AppTimeoutMinutes for the app and pass. -PermissionsMock
+    development endpoint on -DevPort, within -AppTimeoutMinutes for the app and pass, -AlToolBatchSize test
+    codeunits per AL tool call (--altool-batch-size). -PermissionsMock
     selects the state reset before every test codeunit (permissions mock started or stopped);
     -StateProbe adds the diagnostic --state-probe on (left out when off, the CLI default).
     -UserName (a NavUserPassword container) adds --auth UserPassword --user <name> --password-env
@@ -1642,6 +1668,7 @@ function Get-BcDevEnvRunTestsArguments {
         [int] $DevPort = 7049,
         [string] $ServerInstance = 'BC',
         [int] $AppTimeoutMinutes = 240,
+        [ValidateRange(1, 50)] [int] $AlToolBatchSize = 20,
         [bool] $PermissionsMock = $true,
         [bool] $StateProbe = $false,
         [AllowEmptyString()] [string] $UserName = '',
@@ -1676,6 +1703,7 @@ function Get-BcDevEnvRunTestsArguments {
             '--dev-port', [string]$DevPort,
             '--server-instance', $ServerInstance,
             '--app-timeout-minutes', [string]$AppTimeoutMinutes,
+            '--altool-batch-size', [string]$AlToolBatchSize,
             '--permissions-mock', $(if ($PermissionsMock) { 'on' } else { 'off' })
         )
         if ($StateProbe) { $arguments += @('--state-probe', 'on') }
@@ -1751,6 +1779,29 @@ function Set-BcDevEnvRunnerSystemApplicationTestLibrary {
     if ($null -eq $libraryApp) { return $null }
 
     Add-BcDevEnvRunnerPart -RunnerSource $RunnerSource -PartSource $PartSource -Part $script:SystemApplicationTestLibraryPart -App $libraryApp
+    return $libraryApp
+}
+
+<#
+.SYNOPSIS
+    When Tests-TestLibraries is in the install set (-Apps, Get-BcDevEnvAppInfo objects), adds the Tests-TestLibraries
+    part of the BcDevEnv Test Runner (-PartSource\TestLibraries, codeunit 50113: the lazy permission base, which adds
+    the D365 Full Access base of 130302 on a test method's first "Library - Lower Permissions".AddPermissionSet when
+    the state reset started the permissions mock with that base) to a copy of the runner's source (-RunnerSource)
+    and the dependency on Tests-TestLibraries to its app.json. Returns the Tests-TestLibraries app, or $null (source
+    unchanged) when it is not installed. Idempotent.
+#>
+function Set-BcDevEnvRunnerTestLibraries {
+    param(
+        [Parameter(Mandatory = $true)] [string] $RunnerSource,
+        [Parameter(Mandatory = $true)] [string] $PartSource,
+        [AllowEmptyCollection()] [object[]] $Apps = @()
+    )
+
+    $libraryApp = @($Apps | Where-Object { $null -ne $_ -and [string]$_.Id -eq $script:TestLibrariesAppId }) | Select-Object -First 1
+    if ($null -eq $libraryApp) { return $null }
+
+    Add-BcDevEnvRunnerPart -RunnerSource $RunnerSource -PartSource $PartSource -Part $script:TestLibrariesPart -App $libraryApp
     return $libraryApp
 }
 

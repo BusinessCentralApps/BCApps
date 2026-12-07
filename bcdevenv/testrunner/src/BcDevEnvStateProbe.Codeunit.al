@@ -2,7 +2,8 @@
 // batch, as its first test codeunit, before the first state reset. It always fails on purpose: its error message
 // is one line with the state at the start of the batch (application area, what the login hook of codeunit 50109
 // did in this session, session, work date, permissions mock and the base the last state reset recorded for it,
-// the "Application Area Setup" rows and the restores of the state reset since PrepareTests) and whether a
+// the optional parts compiled in, the work date the state reset recorded for the session, the "Application Area
+// Setup" rows and the restores of the state reset since PrepareTests) and whether a
 // TestPage finds controls in the Basic and Suite application areas, with the application area it found and after
 // ApplicationArea(''). The CLI logs it as "State probe: ..." and never reports it as a test result. Its error
 // would be the last error of the next test codeunit (the last error carries over between the test codeunits of
@@ -26,6 +27,7 @@ codeunit 50105 "BcDevEnv State Probe"
         AppAreaSetupReset: Codeunit "BcDevEnv App Area Setup Reset";
         LoginAppArea: Codeunit "BcDevEnv Login App Area";
         TestStateReset: Codeunit "BcDevEnv Test State Reset";
+        WorkDateReset: Codeunit "BcDevEnv Work Date Reset";
         Diagnostic: TextBuilder;
     begin
         Diagnostic.Append(StrSubstNo('ApplicationArea=''%1''; SessionId=%2; ClientType=%3; GuiAllowed=%4', ApplicationArea(), SessionId(), CurrentClientType(), GuiAllowed()));
@@ -33,6 +35,7 @@ codeunit 50105 "BcDevEnv State Probe"
         Diagnostic.Append(StrSubstNo('; Company=''%1''; User=''%2''; WorkDate=%3', CompanyName(), UserId(), Format(WorkDate(), 0, 9)));
         Diagnostic.Append(StrSubstNo('; PermissionsMock=%1', PermissionsMockState()));
         Diagnostic.Append(StrSubstNo('; recorded mock base=''%1''; per-method reset: %2; System Application Test Library reset: %3', TestStateReset.GetPermissionsMockBaseText(), MethodResetState(), SystemApplicationTestLibraryResetState()));
+        Diagnostic.Append(StrSubstNo('; lazy permission base: %1; work date reset: %2', LazyPermissionBaseState(), WorkDateReset.GetText()));
         Diagnostic.Append(StrSubstNo('; Application Area Setup: %1', ApplicationAreaSetupRows()));
         Diagnostic.Append(StrSubstNo('; Application Area Setup restores: %1', AppAreaSetupReset.GetSummaryText()));
         Diagnostic.Append(StrSubstNo('; TestPage with that area: %1', ProbePage()));
@@ -152,8 +155,9 @@ codeunit 50105 "BcDevEnv State Probe"
         PermissionsMockPart: Boolean;
         ApplicationTestLibraryPart: Boolean;
         SystemApplicationTestLibraryPart: Boolean;
+        TestLibrariesPart: Boolean;
     begin
-        TestStateReset.GetCompiledParts(PermissionsMockPart, ApplicationTestLibraryPart, SystemApplicationTestLibraryPart);
+        TestStateReset.GetCompiledParts(PermissionsMockPart, ApplicationTestLibraryPart, SystemApplicationTestLibraryPart, TestLibrariesPart);
         if not ApplicationTestLibraryPart then
             exit('not compiled (Application Test Library not installed)');
         if PermissionsMockPart then
@@ -169,11 +173,28 @@ codeunit 50105 "BcDevEnv State Probe"
         PermissionsMockPart: Boolean;
         ApplicationTestLibraryPart: Boolean;
         SystemApplicationTestLibraryPart: Boolean;
+        TestLibrariesPart: Boolean;
     begin
-        TestStateReset.GetCompiledParts(PermissionsMockPart, ApplicationTestLibraryPart, SystemApplicationTestLibraryPart);
+        TestStateReset.GetCompiledParts(PermissionsMockPart, ApplicationTestLibraryPart, SystemApplicationTestLibraryPart, TestLibrariesPart);
         if SystemApplicationTestLibraryPart then
             exit('compiled');
         exit('not compiled (System Application Test Library not installed)');
+    end;
+
+    // Whether the Tests-TestLibraries part (codeunit 50113) is compiled, which adds the D365 Full Access base on a test
+    // method's first AddPermissionSet of Library - Lower Permissions.
+    local procedure LazyPermissionBaseState(): Text
+    var
+        TestStateReset: Codeunit "BcDevEnv Test State Reset";
+        PermissionsMockPart: Boolean;
+        ApplicationTestLibraryPart: Boolean;
+        SystemApplicationTestLibraryPart: Boolean;
+        TestLibrariesPart: Boolean;
+    begin
+        TestStateReset.GetCompiledParts(PermissionsMockPart, ApplicationTestLibraryPart, SystemApplicationTestLibraryPart, TestLibrariesPart);
+        if TestLibrariesPart then
+            exit('compiled');
+        exit('not compiled (Tests-TestLibraries not installed)');
     end;
 
     local procedure SingleLine(Value: Text): Text

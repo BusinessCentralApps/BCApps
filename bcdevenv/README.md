@@ -214,7 +214,9 @@ With `per-codeunit`, `--executor` chooses who runs the selected tests:
   (`--testgroups [{"codeunitId":N,"testMethods":[...]}]`, an empty list when no
   method of the codeunit is disabled; codeunits disabled with `*` are not sent at
   all). The codeunits go in batches (`--altool-batch-size`, default 20, at most 50 —
-  one state reset method per codeunit, see below) within a
+  one state reset method per codeunit, see below; every batch is one AL tool
+  invocation with its own login and session, so `1` runs every test codeunit in a
+  fresh session, at about 1–6 seconds per extra invocation) within a
   total time budget (`--app-timeout-minutes`, default 240). The server's
   development test runner picks the runner codeunit itself, honouring each
   codeunit's `RequiredTestIsolation`; `--test-runner-codeunit-id` only applies to
@@ -241,8 +243,9 @@ not taken from server documentation:
 - an `ApplicationArea('')` that a reset codeunit set was not seen by the next codeunit,
   which had the application area that `Application Area Setup` gives (a committed
   `#BasicHR` row);
-- whether the work date carries over is not verified (the probes saw one work date per
-  job); committed data does.
+- whether a work date that a codeunit sets carries over was not observed (the probes saw
+  one work date per job); the reset sets it back anyway (below). Committed data carries
+  over.
 
 The platform 30.0 server's code agrees (decompiled from the service tier, not
 documented): its development test runner creates one session per AL tool invocation,
@@ -254,8 +257,9 @@ and sets it back after its test methods and at its end (so an application area s
 inside a codeunit does not reach the next one), and it rolls back what a codeunit with
 `RequiredTestIsolation` `None` (the default) or `Codeunit` wrote, in the tenant and the
 application database — isolated storage included, which is kept in the database —
-while a `Disabled` codeunit's writes are committed. It has no work date, random seed or
-last error handling.
+while a `Disabled` codeunit's writes are committed. After every test method it clears
+the permissions mock's effective permission sets (the reset codeunit's own method
+included). It has no work date, random seed or last error handling.
 
 So the AL tool runs a reset test codeunit of the `BcDevEnv Test Runner` app before
 **every** test codeunit of every batch and isolation pass: with `--permissions-mock on` (default)
@@ -302,6 +306,11 @@ reaches the next test codeunit:
   upstream runs do not show this cascade is not verified. This goes beyond what 130453
   and 130301 do. Compiled only when the library is installed (runner part
   `SystemApplicationTestLibrary`, codeunit 50112, see [Known differences](#bcapps-ci-pipeline));
+- sets the work date back to the one the first reset of the AL tool invocation recorded
+  (codeunit 50114, single-instance, so it lives for the invocation's session; not keyed
+  on `SessionId()`, which differs in every test codeunit), like 130453, which captures
+  `WorkDate()` when its run starts and sets it back after every test codeunit. With
+  `--altool-batch-size 1` every invocation has one reset, which only records;
 - runs codeunit 130301 `Reset State Before Test Run` (random seed 1, the legacy
   permission catalog, the temporary notification context) and codeunit 132553
   `Block Changes to System Tables` when they exist (an `AllObj` check, as 130453
@@ -320,8 +329,32 @@ reaches the next test codeunit:
   `LOCAL` (when present), the base that `Library - Lower Permissions` lowers from.
   With the mock off, 130302 never runs. The mock is single-instance state, which
   carries over within a batch: the probe sees the mock that the reset started, and the
-  failures of tests that need a started mock disappeared with the reset. That the D365
-  Full Access base reaches the next codeunit too is not verified yet;
+  failures of tests that need a started mock disappeared with the reset. The D365 Full
+  Access base does **not** reach the test methods: the server clears the mock's
+  effective permission sets after every test method, the reset codeunit's own method
+  included (decompiled platform 30.0, not documented), so test methods run with the
+  user's permissions until they lower them, and `Library - Lower Permissions`'
+  `AddPermissionSet` then leaves only the added sets (139957's
+  `VerifyCanSelectDestinationBin_Inspector`/`_Admin` lost Execute on `Library Assert`).
+  With `Tests-TestLibraries` installed, codeunit 50113 `BcDevEnv Lazy Perm. Base` (its
+  runner part `TestLibraries`) adds the base again: after a reset with the base, the
+  first `AddPermissionSet` of a test method assigns `All Objects`, `D365 Full Access`,
+  `Test Tables`, `D365 Basic` and `LOCAL` (when present) through `Permissions Mock`'s
+  `Assign`, as 130302 had, unless the method pushed a permission set first
+  (`PushPermissionSet`, `PushPermissionSetWithoutDefaults` and the `Set…` procedures),
+  which replaces the base as under the Test Runner. It subscribes to `Library - Lower
+  Permissions`' `OnAfterPushPermissionSet` and `OnAfterAddPermissionSet` and runs with
+  `InherentPermissions = X`, so it runs under whatever set was just added. A test method
+  is identified by the session and the outermost frame of the AL call stack
+  (`SessionInformation.Callstack()`); that under the AL tool the test method is that
+  frame is not verified (if a runner frame were outermost, only the first method of
+  each codeunit would get the base). Blind spots: `StartLoggingNAVPermissions(role)`,
+  `SetO365BasicISV`, `SetExactPermissionSet` and direct `Permissions Mock` calls raise
+  no event, so a later `AddPermissionSet` in the same method adds the base on top of
+  them (in this repository only `LoginPermissionsTests`, `SetExactPermissionSet('LOGIN')`
+  and then `AddPermissionSet`, which then has more permissions than it sets); a method
+  that never lowers its permissions runs with the user's permissions, not D365 Full
+  Access;
 - clears the last error (`ClearLastError()`) last, as 130453 does before every test
   method and `Test Runner - Mgt` after every test, so neither a failed test codeunit nor
   the state probe leaves an error for the `GetLastErrorText()` or `GetLastErrorCode()`
@@ -430,7 +463,10 @@ test method always fails with one diagnostic line, which the CLI logs as
 session (`login hook: cleared '<area at login>' at login; N client session(s) since
 PrepareTests, M with an application area at login`), the session id, client type and
 `GuiAllowed`, the company, user and work date, the permissions mock state (when
-compiled with it), the rows of table 9178 `Application Area Setup` (read through
+compiled with it), whether the lazy permission base (`TestLibraries` part) is compiled,
+the work date that the state reset recorded for the session and how often it set it back
+(`not recorded` in the probe, which runs before the batch's first reset, unless
+single-instance state survives from an earlier invocation), the rows of table 9178 `Application Area Setup` (read through
 `RecordRef`, so the runner does not depend on the Base Application) and the restores
 of it so far, and whether a `TestPage` of page 50105 `BcDevEnv State Probe` finds a
 field and an action with `ApplicationArea = Basic, Suite` and with `All` — with the
@@ -563,12 +599,18 @@ build mode it:
    the permissions mock part is on by default).
    Override them with the action inputs `testExecutor` (`altool`/`odata`; `odata`
    is the previous web-service executor, kept as a fallback), `alToolVersion`,
-   `appTestTimeoutMinutes`, `testPermissionsMock` (`on`/`off`) and `testStateProbe`
-   (`on`/`off`, diagnostic), or the AL-Go settings `bcdevenvTestExecutor`,
-   `bcdevenvAlToolVersion`, `bcdevenvAppTestTimeoutMinutes`,
-   `bcdevenvTestPermissionsMock` and `bcdevenvTestStateProbe` (`true`/`false`).
+   `appTestTimeoutMinutes`, `alToolBatchSize` (1–50, default 20), `testPermissionsMock`
+   (`on`/`off`) and `testStateProbe` (`on`/`off`, diagnostic), or the AL-Go settings
+   `bcdevenvTestExecutor`, `bcdevenvAlToolVersion`, `bcdevenvAppTestTimeoutMinutes`,
+   `bcdevenvAlToolBatchSize`, `bcdevenvTestPermissionsMock` and `bcdevenvTestStateProbe`
+   (`true`/`false`). This repository sets `bcdevenvAlToolBatchSize` to `1` in
+   `.github\AL-Go-Settings.json` (diagnostic): every test codeunit runs in a fresh AL tool
+   session, so what still fails does not come from state an earlier codeunit left in the
+   session; it costs about 1–6 seconds per codeunit (a job with ~355 codeunits up to
+   ~35 minutes more, within the 240-minute budget per app and the 360-minute job limit).
    The log names the executor of every app and pass (`Tests: <app> - <pass> (executor
-   altool <version>)`), the permissions mock setting and, when on, the state probe;
+   altool <version>)`), the AL tool batch size, the permissions mock setting and, when on,
+   the state probe;
 5. applies upstream's **Test Tolerance** (`build\scripts\TestTolerance\TestTolerance.psm1`,
    unchanged) when tests failed. It downloads the latest unexpired artifact
    `unstable-tests-<branch>` of `microsoft/BCApps` through the GitHub REST API with the
@@ -658,7 +700,7 @@ session, so the following still carries over from one method to the next:
 
 - the session state a method changes: application area and work date (the login hook
   clears the application area once per login, where the Test Runner clears it before
-  every method);
+  every method; the work date is set back before every codeunit, as 130453 does);
 - the random sequence and the temporary notification context, in methods that do not
   raise `OnTestInitialize` or before their `Initialize()`: codeunit 50110 sets the seed 1
   and clears the context there (see [Running tests](#running-tests)), the Test Runner
@@ -674,24 +716,25 @@ session, so the following still carries over from one method to the next:
 - permission set assignments a method makes (`PermissionsMock.Set`,
   `LibraryLowerPermissions.*`): the real runner starts a fresh mock for every method
   (and, unless the method's `TestPermissions` is `Disabled`, assigns the D365 Full
-  Access base again). Here only a mock that an earlier method **stopped** is restarted
-  with the codeunit's base, when the next method raises `OnTestInitialize` (see
-  [Running tests](#running-tests)); a mock that is still **started** keeps the
-  assignments, so with the mock on, a later method of the same codeunit may run
-  with the permissions an earlier method lowered or assigned instead of the base, and
-  tests that passed only because they ran as SUPER may now fail. With the mock off
+  Access base again). Here the server clears the mock's assignments after every
+  method, so the next method starts with the user's permissions instead of the base
+  (with `Tests-TestLibraries`, its first `AddPermissionSet` adds the base, see
+  [Running tests](#running-tests)), and only a mock that an earlier method **stopped**
+  is restarted with the codeunit's base, when the next method raises
+  `OnTestInitialize` (see [Running tests](#running-tests)). Tests that passed only
+  because they ran as SUPER may fail where the base applies. With the mock off
   (stopped), permission tests run as SUPER and
   `PermissionsMock.ClearAssignments` without `Start` fails ("A DotNet variable has not
   been instantiated"), as before the reset existed (about 31 + 8 failures per job).
 
-Between test codeunits the reset restores only `Application Area Setup`; other data
-that codeunits with `RequiredTestIsolation = Disabled` commit stays for the later
-codeunits, as with the Test Runner. The AL tool logs in again for every batch, and that
-login computes the session's state from such data (except the application area, which
-the login hook clears), which the Test Runner's single login does not. The work date
-that 130453 restores after every codeunit is not restored here; whether a work date
-that a codeunit sets reaches the next codeunit of its batch is not verified (the probes
-saw one work date per job).
+Between test codeunits the reset restores only `Application Area Setup` of the data;
+other data that codeunits with `RequiredTestIsolation = Disabled` commit stays for the
+later codeunits, as with the Test Runner. The AL tool logs in again for every batch, and
+that login computes the session's state from such data (except the application area,
+which the login hook clears), which the Test Runner's single login does not. The work
+date that 130453 restores after every codeunit is set back by the reset before every
+codeunit (codeunit 50114, see [Running tests](#running-tests)); that a codeunit's work
+date reached the next codeunit was not observed before.
 
 Single-instance state also carries over between the test codeunits of a batch (one
 session, see [Running tests](#running-tests)). The reset resets only the state of
@@ -732,15 +775,21 @@ library skips the Windows account on SaaS). With the tests signed in as the
 NavUserPassword user `admin`, as in AL-Go's containers, 132925 is expected to pass;
 not yet verified in CI.
 
-A generic fix for single-instance state would be one AL tool invocation per test
-codeunit, so that every codeunit gets a new session. It is not implemented: every
-codeunit would pay for a connection and a company open, and the Test Runner also runs
-all codeunits in one session.
+A generic fix for single-instance state is one AL tool invocation per test codeunit, so
+that every codeunit gets a new session: `--altool-batch-size 1` (action input
+`alToolBatchSize`, AL-Go setting `bcdevenvAlToolBatchSize`). Every codeunit then pays
+for a connection and a company open (about 1–6 seconds), and it differs from the Test
+Runner, which runs all codeunits in one session. This repository sets it to `1` for
+diagnosis (see [BCApps CI pipeline](#bcapps-ci-pipeline)); the CLI default stays 20.
+Data that a codeunit with `RequiredTestIsolation = Disabled` commits still reaches the
+later codeunits, and the methods of one codeunit still share their session.
 
 The D365 Full Access base (codeunit 130302) is chosen per codeunit from its first
 selected method's `TestPermissions` (see [Running tests](#running-tests)); it needs
 `Tests-TestLibraries` in the install set, otherwise those codeunits also start without
-assignments. Codeunit 132553 is in `Prevent
+assignments. Since the server clears it after the reset's own method, it reaches the test
+methods only through the lazy base of the `TestLibraries` part (codeunit 50113), on a
+method's first `AddPermissionSet`. Codeunit 132553 is in `Prevent
 Metadata Updates Library`, which the pipeline does not publish, so it normally does
 not run. The mock part is compiled into the runner only when the `Permissions Mock`
 app is in the install set (the action adds the runner part `PermissionsMock`,
@@ -767,10 +816,10 @@ written in the test's session would be rolled back by its test isolation, and a 
 there would change the test's transaction.
 
 **Optional runner parts.** The code that needs `Permissions Mock`, `Application Test
-Library` or `System Application Test Library` lives outside the runner app, in
-[`testrunner-optional/`](testrunner-optional) (`PermissionsMock`: codeunit 50111,
-`ApplicationTestLibrary`: 50110, `SystemApplicationTestLibrary`: 50112), so the runner
-app compiles on its own without these apps. For each of them in the install set, the
+Library`, `System Application Test Library` or `Tests-TestLibraries` lives outside the
+runner app, in [`testrunner-optional/`](testrunner-optional) (`PermissionsMock`: codeunit
+50111, `ApplicationTestLibrary`: 50110, `SystemApplicationTestLibrary`: 50112,
+`TestLibraries`: 50113), so the runner app compiles on its own without these apps. For each of them in the install set, the
 action copies the part into `optional/<part>` of its copy of the runner and adds the
 app as a dependency to that copy's `app.json` (`Set-BcDevEnvRunner*` in
 `BcDevEnvPipeline.psm1`), and logs `(runner part <part>)`. The state reset (50102)
@@ -788,8 +837,11 @@ reset cannot stand in for their subscribers. In `src\Apps`, System Application,
 Business Foundation, `src\Tools` and `src\Layers\W1\Tests` the only subscriber outside
 the `Test Runner` app is Quality Management's codeunit 139979 `Qlty. Permission Test
 Fixture`, which creates the test users of codeunit 139957 in `OnBeforeCodeunitRun`;
-without them, 9 of its tests fail with "The given key was not present in the
-dictionary."
+without them, 9 of its tests failed with "The given key was not present in the
+dictionary." Its `GetUserSecurityId` now creates a role's user on demand when the
+fixture has none for it or the user no longer exists (test isolation rolls back users
+created inside a method), without a commit; under the Test Runner the subscribers still
+create them first, so nothing changes there.
 
 Sending a non-empty
 method list (codeunits with some methods disabled) has not been verified against a

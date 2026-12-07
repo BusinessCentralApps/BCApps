@@ -139,7 +139,9 @@ run-tests - Run the Business Central test suite against a RUNNING server instanc
   --dotnet <path>           dotnet host for altool.dll (default: %ProgramFiles%\dotnet\dotnet.exe)
   --dev-server <url>        Development endpoint host (default: http://localhost)
   --dev-port <n>            Development endpoint port (default: 7049)
-  --altool-batch-size <n>   Test codeunits per runtests call (default: 20, at most 50)
+  --altool-batch-size <n>   Test codeunits per runtests call (default: 20, at most 50); every call
+                            logs in once and runs its codeunits in one session, so 1 gives every
+                            test codeunit a fresh session (about 1-6 s more per codeunit)
   --app-timeout-minutes <n> Total AL tool time budget for this run (default: 240); batches
                             that do not fit are reported as infrastructure errors
   --permissions-mock <on|off>  Each AL tool invocation (batch) logs in once, and its test codeunits
@@ -153,12 +155,18 @@ run-tests - Run the Business Central test suite against a RUNNING server instanc
                             testability flags (SaaS, sandbox, preview, early preview) of
                             Environment Info Test Library and clears the secrets of Azure Key
                             Vault Test Library when System Application Test Library is
-                            installed, runs codeunits 130301/132553 when present and clears the
-                            last error. on (default):
+                            installed, sets the work date back to the one the invocation's
+                            first reset recorded, runs codeunits 130301/132553 when present and
+                            clears the last error. on (default):
                             the permissions mock is then started: without assignments for
                             codeunits whose TestPermissions is Disabled, otherwise with the
                             D365 Full Access base of codeunit 130302 (when present), as the
-                            Test Runner does per method; off: it is stopped. When Application
+                            Test Runner does per method; off: it is stopped. The server clears
+                            the mock's assignments after every test method; when
+                            Tests-TestLibraries is installed, a test method's first
+                            AddPermissionSet of Library - Lower Permissions adds the D365 Full
+                            Access base again, unless the method pushed a permission set
+                            first. When Application
                             Test Library is installed, a test method whose Initialize raises
                             Library - Test Initialize's OnTestInitialize gets the last error
                             cleared, the random seed 1 and the temporary notification context
@@ -173,7 +181,8 @@ run-tests - Run the Business Central test suite against a RUNNING server instanc
                             its message (ApplicationArea and the login hook, session,
                             Application Area Setup and its restores, TestPage control
                             visibility, permissions mock and its recorded base, the compiled
-                            per-method and System Application Test Library resets, work date) is
+                            per-method, System Application Test Library and lazy permission base
+                            parts, work date and the one the state reset recorded) is
                             logged as "State probe: ...". It is not a test result.
 
   Runner call failures and disabled-test violations fail the command even with --allow-failures.

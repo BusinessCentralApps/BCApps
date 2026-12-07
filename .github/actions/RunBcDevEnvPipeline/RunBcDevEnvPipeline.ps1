@@ -34,6 +34,7 @@ param(
     [string] $TestExecutor = '',
     [string] $AlToolVersion = '',
     [string] $AppTestTimeoutMinutes = '',
+    [string] $AlToolBatchSize = '',
     [string] $TestPermissionsMock = '',
     [string] $TestStateProbe = '',
     [string] $T2EmbedUrl = '',
@@ -107,13 +108,15 @@ Write-Host "Company:       $($plan.CompanyName)$(if ($plan.EvaluationCompany) { 
 Write-Host "Company setup: $(if (@($plan.CompanyCodeunits).Count) { $plan.CompanyCodeunits -join ', ' } else { '(empty company)' })"
 foreach ($pass in $plan.Passes) { Write-Host "Test pass:     $($pass.Name), test runner $($pass.RunnerId)" }
 Write-Host "Authentication: NavUserPassword, SUPER user '$adminUser'; the password is generated for this run, masked, and set in the running container by 'bcdevenv set-password' (never in the image)"
-$executor = Get-BcDevEnvTestExecutorSettings -Settings $settings -Executor $TestExecutor -AlToolVersion $AlToolVersion -AppTimeoutMinutes $AppTestTimeoutMinutes -PermissionsMock $TestPermissionsMock -StateProbe $TestStateProbe
+$executor = Get-BcDevEnvTestExecutorSettings -Settings $settings -Executor $TestExecutor -AlToolVersion $AlToolVersion -AppTimeoutMinutes $AppTestTimeoutMinutes -AlToolBatchSize $AlToolBatchSize -PermissionsMock $TestPermissionsMock -StateProbe $TestStateProbe
 $executorLabel = if ($executor.Executor -eq 'altool') { "altool $($executor.AlToolVersion)" } else { 'odata' }
 $permissionsMockLabel = if ($executor.PermissionsMock) { 'on (started; with the D365 Full Access base unless TestPermissions is Disabled)' } else { 'off (stopped)' }
 if ($plan.Action -eq 'Test') {
     if ($executor.Executor -eq 'altool') {
         Write-Host "Test executor: altool - AL tool $($executor.AlToolVersion) runtests (client session, development endpoint port $devPort), $($executor.AppTimeoutMinutes) min per test app and pass; the BcDevEnvTestRunner selects the tests"
-        Write-Host "State reset:   before every test codeunit (BcDevEnv Test Runner) - restores Application Area Setup and commits, clears the last error; permissions mock $permissionsMockLabel; the login ApplicationArea of every AL tool session (one login per batch) is cleared while the run is active"
+        $batchLabel = if ($executor.AlToolBatchSize -eq 1) { 'every test codeunit in a fresh AL tool process and client session' } else { 'one AL tool process and client session per batch' }
+        Write-Host "AL tool batch: $($executor.AlToolBatchSize) test codeunit(s) per runtests call ($batchLabel)"
+        Write-Host "State reset:   before every test codeunit (BcDevEnv Test Runner) - restores Application Area Setup and commits, sets back the work date of the batch's session, clears the last error; permissions mock $permissionsMockLabel; the login ApplicationArea of every AL tool session (one login per batch) is cleared while the run is active"
         if ($executor.StateProbe) {
             Write-Host "State probe:   on (diagnostic) - the BcDevEnv State Probe runs first in every AL tool batch, before its first state reset; its message is logged as 'State probe: ...' and is not a test result"
         }
@@ -274,6 +277,15 @@ try {
             else {
                 Write-Host "System Application Test Library is not installed: the state reset does not reset its testability flags or key vault secrets."
             }
+            # The lazy permission base needs Library - Lower Permissions (Tests-TestLibraries, which brings Permissions Mock).
+            $testLibrariesApp = Set-BcDevEnvRunnerTestLibraries -RunnerSource $runnerSource -PartSource $runnerParts -Apps $apps
+            if ($testLibrariesApp) {
+                $runnerRootIds += $testLibrariesApp.Id
+                Write-Host "Tests-TestLibraries $($testLibrariesApp.Version) is installed (runner part TestLibraries): in a test codeunit whose state reset starts the permissions mock with the D365 Full Access base, a test method's first AddPermissionSet of Library - Lower Permissions adds that base again (the server clears the mock's assignments after every test method), unless the method pushed a permission set first."
+            }
+            else {
+                Write-Host "Tests-TestLibraries is not installed: no lazy permission base."
+            }
         }
         $symbols = Join-Path $work 'runner-symbols'
         New-Item -ItemType Directory -Path $symbols -Force | Out-Null
@@ -408,7 +420,7 @@ try {
             $containerResult = "$containerRunFolder\results\$resultName"
             $hostResult = Join-Path $resultsFolder $resultName
             $runArguments = Get-BcDevEnvRunTestsArguments -ODataUrl $odataUrl -CompanyName $plan.CompanyName -App $app -Pass $pass -DisabledTestsRoots $containerDisabledRoots -ResultFile $containerResult `
-                -Executor $executor.Executor -AlToolPath $containerAlTool -DotnetPath $containerDotnet -DevPort $devPort -ServerInstance 'BC' -AppTimeoutMinutes $executor.AppTimeoutMinutes `
+                -Executor $executor.Executor -AlToolPath $containerAlTool -DotnetPath $containerDotnet -DevPort $devPort -ServerInstance 'BC' -AppTimeoutMinutes $executor.AppTimeoutMinutes -AlToolBatchSize $executor.AlToolBatchSize `
                 -PermissionsMock $executor.PermissionsMock -StateProbe $executor.StateProbe -UserName $adminUser -PasswordVariable $passwordVariable
             $exitCode = Invoke-Docker -Arguments (@('exec', '-e', $passwordVariable, '-u', 'ContainerAdministrator', $names.ContainerName, $containerCli) + $runArguments) -AllowFailure -Description "bcdevenv run-tests ($($app.Name))"
             $copyExit = Invoke-Docker -Arguments @('cp', "$($names.ContainerName):$containerResult", $hostResult) -AllowFailure -Description 'Copying the test results'

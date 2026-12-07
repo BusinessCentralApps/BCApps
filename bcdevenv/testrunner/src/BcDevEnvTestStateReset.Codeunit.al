@@ -17,8 +17,10 @@
 // session's application area from the codeunit's start and sets it back after its test methods and at its
 // end, rolls back what a codeunit with RequiredTestIsolation None (the default) or Codeunit wrote, in the
 // tenant and the application database (isolated storage too, which is kept in the database), and commits
-// what a Disabled codeunit wrote. Not observed: whether a work date set inside a codeunit carries over
-// (the server's test codeunit runner has no work date handling; the probes saw one work date per job). The reset
+// what a Disabled codeunit wrote. It also clears the effective permission sets of the permissions mock after
+// every test method, the reset codeunit's own included. Not observed: whether a work date set inside a codeunit
+// carries over (the server's test codeunit runner has no work date handling; the probes saw one work date per
+// job). The reset
 //   * restores "Application Area Setup" to the baseline captured before the first test (codeunit 50108) and
 //     commits (the reset codeunits have RequiredTestIsolation = Disabled), so that a row an earlier test
 //     committed does not give the following logins its application area;
@@ -31,9 +33,14 @@
 //     Billing's skip flags, for example) cannot be reset without depending on those apps, and the Shopify
 //     connector's own API version cache (module isolated storage of the Shopify app) cannot be cleared from
 //     here; it stays only when a codeunit with RequiredTestIsolation = Disabled commits it;
+//   * sets the work date back to the one the first reset of the AL tool invocation recorded (codeunit 50114), as
+//     130453 does after every test codeunit;
 //   * with Permissions Mock installed (its part, codeunit 50111), sets up the permissions mock: started without
-//     assignments, or with the D365 Full Access base of 130302 (that the base reaches the next codeunit is not
-//     verified yet), or stopped;
+//     assignments, or with the D365 Full Access base of 130302, or stopped. The mock stays started, but the
+//     server clears its assignments after the reset codeunit's method, so the base does not reach the test
+//     methods; with Tests-TestLibraries installed (its part, codeunit 50113), the first AddPermissionSet of
+//     "Library - Lower Permissions" in a test method of a codeunit with the base adds it again, unless the method
+//     pushed a permission set first;
 //   * runs 130301 and 132553 when present; whether their state reaches the next codeunit is not verified;
 //   * clears the last error, which otherwise reaches the next test codeunit (tests that assert an empty
 //     GetLastErrorText failed with an earlier codeunit's error).
@@ -44,9 +51,10 @@
 // it), restarts it with that base through RestartStoppedPermissionsMock, as the Test Runner does before every method.
 //
 // Optional objects are run through AllObj checks, as 130453 does, so this app gains no dependencies
-// on test libraries. Only Permissions Mock, Application Test Library and System Application Test Library
-// are referenced directly, each by its own part: a folder of bcdevenv/testrunner-optional (PermissionsMock,
-// ApplicationTestLibrary, SystemApplicationTestLibrary) that the pipeline copies into its copy of this app's
+// on test libraries. Only Permissions Mock, Application Test Library, System Application Test Library and
+// Tests-TestLibraries are referenced directly, each by its own part: a folder of bcdevenv/testrunner-optional
+// (PermissionsMock, ApplicationTestLibrary, SystemApplicationTestLibrary, TestLibraries) that the pipeline copies
+// into its copy of this app's
 // source, with the dependency on the library, only when the library is installed. The parts subscribe to
 // the internal events below, one event per step, so that no step depends on the order of subscribers; an
 // event without its part does nothing. OnGetCompiledParts tells which parts were compiled in.
@@ -72,13 +80,14 @@ codeunit 50102 "BcDevEnv Test State Reset"
     end;
 
     /// <summary>
-    /// Resets the test state before the next test codeunit: restores "Application Area Setup" and commits, resets the single-instance state of System Application Test Library (with its part), sets up the permissions mock (with its part) and clears the last error.
+    /// Resets the test state before the next test codeunit: restores "Application Area Setup" and commits, resets the single-instance state of System Application Test Library (with its part), sets the work date back, sets up the permissions mock (with its part) and clears the last error.
     /// </summary>
     /// <param name="StartPermissionsMock">true: the permissions mock is (re)started, the state the Test Runner gives every test; false: it is stopped.</param>
     /// <param name="FullAccessBase">With StartPermissionsMock: also run codeunit 130302 "Set State Test Run" (when present), which assigns the D365 Full Access base the Test Runner gives every test method whose TestPermissions is not Disabled; otherwise the mock has no assignments.</param>
     procedure Reset(StartPermissionsMock: Boolean; FullAccessBase: Boolean)
     var
         AppAreaSetupReset: Codeunit "BcDevEnv App Area Setup Reset";
+        WorkDateReset: Codeunit "BcDevEnv Work Date Reset";
     begin
         // Permissions Mock part: disposes the previous codeunit's mock and its assignments first (Permissions Mock's
         // Start, also called by 130301 and 130302, replaces the mock without disposing it; the restore below also
@@ -90,11 +99,14 @@ codeunit 50102 "BcDevEnv Test State Reset"
         Commit();
         // System Application Test Library part: that library's single-instance state.
         OnResetSingleInstanceState();
+        // The work date of the invocation's session, recorded by its first reset.
+        WorkDateReset.Restore();
 
         // codeunit 130301 "Reset State Before Test Run": random seed 1, the legacy permission catalog
         // (which starts the permissions mock) and the temporary notification context.
         RunIfPresent(130301);
         // Permissions Mock part: started without assignments, with the D365 Full Access base, or stopped.
+        // Tests-TestLibraries part: arms the lazy D365 Full Access base for the codeunit's test methods.
         OnSetUpPermissionsMock(StartPermissionsMock, FullAccessBase);
         // codeunit 132553 "Block Changes to System Tables" (Prevent Metadata Updates Library, which the
         // pipeline does not publish, like the native one). It binds its subscribers in this session.
@@ -166,12 +178,13 @@ codeunit 50102 "BcDevEnv Test State Reset"
     end;
 
     /// <summary>Which optional parts (bcdevenv/testrunner-optional) were compiled into this app, for the state probe.</summary>
-    internal procedure GetCompiledParts(var PermissionsMockPart: Boolean; var ApplicationTestLibraryPart: Boolean; var SystemApplicationTestLibraryPart: Boolean)
+    internal procedure GetCompiledParts(var PermissionsMockPart: Boolean; var ApplicationTestLibraryPart: Boolean; var SystemApplicationTestLibraryPart: Boolean; var TestLibrariesPart: Boolean)
     begin
         PermissionsMockPart := false;
         ApplicationTestLibraryPart := false;
         SystemApplicationTestLibraryPart := false;
-        OnGetCompiledParts(PermissionsMockPart, ApplicationTestLibraryPart, SystemApplicationTestLibraryPart);
+        TestLibrariesPart := false;
+        OnGetCompiledParts(PermissionsMockPart, ApplicationTestLibraryPart, SystemApplicationTestLibraryPart, TestLibrariesPart);
     end;
 
     internal procedure RunIfPresent(CodeunitId: Integer)
@@ -204,6 +217,7 @@ codeunit 50102 "BcDevEnv Test State Reset"
     end;
 
     // Permissions Mock part: starts the mock without assignments or with the D365 Full Access base, or stops it.
+    // Tests-TestLibraries part: arms the lazy base when the mock is started with the D365 Full Access base.
     [InternalEvent(false)]
     local procedure OnSetUpPermissionsMock(StartPermissionsMock: Boolean; FullAccessBase: Boolean)
     begin
@@ -223,7 +237,7 @@ codeunit 50102 "BcDevEnv Test State Reset"
 
     // Every part sets its own flag.
     [InternalEvent(false)]
-    local procedure OnGetCompiledParts(var PermissionsMockPart: Boolean; var ApplicationTestLibraryPart: Boolean; var SystemApplicationTestLibraryPart: Boolean)
+    local procedure OnGetCompiledParts(var PermissionsMockPart: Boolean; var ApplicationTestLibraryPart: Boolean; var SystemApplicationTestLibraryPart: Boolean; var TestLibrariesPart: Boolean)
     begin
     end;
 }

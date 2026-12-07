@@ -74,13 +74,23 @@ inputs:
       bcdevenvAppTestTimeoutMinutes, else 240.
     required: false
     default: ''
+  alToolBatchSize:
+    description: >-
+      altool executor: test codeunits per AL tool runtests call, 1 to 50. Every call is a new AL tool
+      process with its own client session, in which the BcDevEnv Test Runner's state reset runs before every
+      test codeunit; 1 runs every test codeunit in a fresh session (about 1-6 seconds more per codeunit).
+      Empty uses the AL-Go setting bcdevenvAlToolBatchSize, else 20.
+    required: false
+    default: ''
   testPermissionsMock:
     description: >-
       altool executor: the state of the permissions mock (Permissions Mock, codeunit 131006) set by the
       state reset that runs before every test codeunit. on starts it, as the Test Runner does before every
       test method - without assignments for codeunits whose TestPermissions is Disabled, otherwise with the
       D365 Full Access base of codeunit 130302 Set State Test Run (when installed); off stops it. Only
-      applies when Permissions Mock is installed.
+      applies when Permissions Mock is installed. The server clears the mock's assignments after every test
+      method, so with Tests-TestLibraries installed a test method's first AddPermissionSet of Library - Lower
+      Permissions adds the D365 Full Access base again, unless the method pushed a permission set first.
       Empty uses the AL-Go setting bcdevenvTestPermissionsMock, else on.
     required: false
     default: ''
@@ -89,8 +99,8 @@ inputs:
       altool executor, diagnostic: on runs the BcDevEnv State Probe test codeunit once per AL tool batch,
       first, before the first state reset, and logs its message ("State probe: ..." - ApplicationArea and the
       login hook, session, Application Area Setup and its restores, TestPage control visibility, permissions
-      mock, work date). It always fails and is not a test result. Empty uses the AL-Go setting
-      bcdevenvTestStateProbe, else off.
+      mock, lazy permission base, work date and the one the state reset recorded). It always fails and is not
+      a test result. Empty uses the AL-Go setting bcdevenvTestStateProbe, else off.
     required: false
     default: ''
   t2embedUrl:
@@ -137,6 +147,7 @@ runs:
         _testExecutor: ${{ inputs.testExecutor }}
         _alToolVersion: ${{ inputs.alToolVersion }}
         _appTestTimeoutMinutes: ${{ inputs.appTestTimeoutMinutes }}
+        _alToolBatchSize: ${{ inputs.alToolBatchSize }}
         _testPermissionsMock: ${{ inputs.testPermissionsMock }}
         _testStateProbe: ${{ inputs.testStateProbe }}
         _t2embedUrl: ${{ inputs.t2embedUrl }}
@@ -159,6 +170,7 @@ runs:
           TestExecutor          = $env:_testExecutor
           AlToolVersion         = $env:_alToolVersion
           AppTestTimeoutMinutes = $env:_appTestTimeoutMinutes
+          AlToolBatchSize       = $env:_alToolBatchSize
           TestPermissionsMock   = $env:_testPermissionsMock
           TestStateProbe        = $env:_testStateProbe
           T2EmbedUrl            = $env:_t2embedUrl

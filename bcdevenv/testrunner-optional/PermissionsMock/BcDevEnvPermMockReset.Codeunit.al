@@ -7,6 +7,9 @@
 //     Mock's Start, also called by 130301 and 130302, replaces the mock without disposing it; the restore also needs
 //     the real permissions) and records the base of this reset, for a test method that finds the mock stopped.
 //   * After 130301: starts the mock without assignments, or with the D365 Full Access base of 130302, or stops it.
+//     The server clears the mock's assignments after every test method, this reset codeunit's own too, so the base
+//     does not reach the test methods; the Tests-TestLibraries part (codeunit 50113) adds it again on a test
+//     method's first AddPermissionSet of Library - Lower Permissions.
 //   * On a test method's Initialize (codeunit 50110, the Application Test Library part, through
 //     RestartStoppedPermissionsMock): restarts a stopped mock with the recorded base, as the Test Runner does before
 //     every test method. A started mock is never touched.

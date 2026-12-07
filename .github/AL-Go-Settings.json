@@ -17,6 +17,7 @@
   "numberOfTenantsForTesting": 4,
   "enableCleanTestCodeunitExecution": true,
   "maxTestAppReruns": 2,
+  "bcdevenvAlToolBatchSize": 1,
   "failOn": "newWarning",
   "workspaceCompilation": {
     "enabled": true,

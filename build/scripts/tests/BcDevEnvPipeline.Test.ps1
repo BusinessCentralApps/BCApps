@@ -462,8 +462,18 @@ Describe "Get-BcDevEnvRunTestsArguments" {
         $pass = [pscustomobject]@{ TestType = 'IntegrationTest'; Isolation = 'None'; RunnerId = 130450 }
         $arguments = Get-BcDevEnvRunTestsArguments -ODataUrl 'http://localhost:7048/BC/ODataV4' -CompanyName 'CRONUS' -App $app -Pass $pass -DisabledTestsRoots @('C:\d\0') -ResultFile 'C:\r\1.xml' `
             -Executor 'altool' -AlToolPath 'C:\altool\altool.dll' -DotnetPath 'C:\Program Files\dotnet\dotnet.exe' -DevPort 7049 -ServerInstance 'BC' -AppTimeoutMinutes 90
-        ($arguments -join ' ') | Should -Be 'run-tests --odata-url http://localhost:7048/BC/ODataV4 --service-name BcDevEnvTestRunner --company CRONUS --protocol per-codeunit --extension aaaa --app-name Library Tests --disabled-tests C:\d\0 --test-type IntegrationTest --required-test-isolation None --test-runner-codeunit-id 130450 --result-file C:\r\1.xml --suite-name BusinessCentral --timeout-minutes 60 --allow-failures --allow-empty --executor altool --altool C:\altool\altool.dll --dotnet C:\Program Files\dotnet\dotnet.exe --dev-port 7049 --server-instance BC --app-timeout-minutes 90 --permissions-mock on'
+        ($arguments -join ' ') | Should -Be 'run-tests --odata-url http://localhost:7048/BC/ODataV4 --service-name BcDevEnvTestRunner --company CRONUS --protocol per-codeunit --extension aaaa --app-name Library Tests --disabled-tests C:\d\0 --test-type IntegrationTest --required-test-isolation None --test-runner-codeunit-id 130450 --result-file C:\r\1.xml --suite-name BusinessCentral --timeout-minutes 60 --allow-failures --allow-empty --executor altool --altool C:\altool\altool.dll --dotnet C:\Program Files\dotnet\dotnet.exe --dev-port 7049 --server-instance BC --app-timeout-minutes 90 --altool-batch-size 20 --permissions-mock on'
         $arguments | Should -Contain 'C:\Program Files\dotnet\dotnet.exe'
+    }
+
+    It "passes the AL tool batch size to the altool executor only" {
+        $app = [pscustomobject]@{ Id = 'i'; Name = 'n' }
+        $pass = [pscustomobject]@{ TestType = ''; Isolation = ''; RunnerId = 130450 }
+        $one = Get-BcDevEnvRunTestsArguments -ODataUrl 'u' -CompanyName 'c' -App $app -Pass $pass -ResultFile 'r' -Executor 'altool' -AlToolPath 'a.dll' -AlToolBatchSize 1
+        ($one -join ' ') | Should -BeLike '* --app-timeout-minutes 240 --altool-batch-size 1 --permissions-mock on'
+        $odata = Get-BcDevEnvRunTestsArguments -ODataUrl 'u' -CompanyName 'c' -App $app -Pass $pass -ResultFile 'r' -Executor 'odata' -AlToolBatchSize 1
+        $odata | Should -Not -Contain '--altool-batch-size'
+        { Get-BcDevEnvRunTestsArguments -ODataUrl 'u' -CompanyName 'c' -App $app -Pass $pass -ResultFile 'r' -Executor 'altool' -AlToolPath 'a.dll' -AlToolBatchSize 51 } | Should -Throw
     }
 
     It "passes --permissions-mock off to the altool executor only" {
@@ -510,8 +520,15 @@ Describe "Get-BcDevEnvTestExecutorSettings" {
         $executor.Executor | Should -Be 'altool'
         $executor.AlToolVersion | Should -Be '30.0.44.47290-beta'
         $executor.AppTimeoutMinutes | Should -Be 240
+        $executor.AlToolBatchSize | Should -Be 20
         $executor.PermissionsMock | Should -BeTrue
         $executor.StateProbe | Should -BeFalse
+    }
+
+    It "reads bcdevenvAlToolBatchSize and lets a non-empty input override it" {
+        (Get-BcDevEnvTestExecutorSettings -Settings (New-TestSettings @{ bcdevenvAlToolBatchSize = 1 })).AlToolBatchSize | Should -Be 1
+        (Get-BcDevEnvTestExecutorSettings -Settings (New-TestSettings @{ bcdevenvAlToolBatchSize = 1 }) -AlToolBatchSize ' 50 ').AlToolBatchSize | Should -Be 50
+        (Get-BcDevEnvTestExecutorSettings -Settings (New-TestSettings @{ bcdevenvAlToolBatchSize = 5 }) -AlToolBatchSize '').AlToolBatchSize | Should -Be 5
     }
 
     It "reads bcdevenvTestStateProbe (boolean or on/off) and lets a non-empty input override it" {
@@ -551,6 +568,9 @@ Describe "Get-BcDevEnvTestExecutorSettings" {
         @{ Case = 'a version with a path'; Arguments = @{ AlToolVersion = '30.0.44.1/../x' }; Message = '*Invalid AL tool version*' }
         @{ Case = 'a zero timeout'; Arguments = @{ AppTimeoutMinutes = '0' }; Message = "*Invalid test timeout '0'*" }
         @{ Case = 'a non-numeric timeout'; Arguments = @{ AppTimeoutMinutes = 'abc' }; Message = "*Invalid test timeout 'abc'*" }
+        @{ Case = 'a zero batch size'; Arguments = @{ AlToolBatchSize = '0' }; Message = "*Invalid AL tool batch size '0'*from 1 to 50*" }
+        @{ Case = 'a batch size above 50'; Arguments = @{ AlToolBatchSize = '51' }; Message = "*Invalid AL tool batch size '51'*" }
+        @{ Case = 'a non-numeric batch size'; Arguments = @{ AlToolBatchSize = 'x' }; Message = "*Invalid AL tool batch size 'x'*" }
         @{ Case = 'an invalid permissions mock switch'; Arguments = @{ PermissionsMock = 'yes' }; Message = "*Invalid permissions mock setting 'yes'*" }
         @{ Case = 'an invalid state probe switch'; Arguments = @{ StateProbe = 'maybe' }; Message = "*Invalid state probe setting 'maybe'*" }
     ) {
@@ -651,6 +671,7 @@ Describe "RunBcDevEnvPipeline action contract" {
         @($mapped | ForEach-Object { $_.Parameter }) | Should -Contain 'TestExecutor'
         @($mapped | ForEach-Object { $_.Parameter }) | Should -Contain 'AlToolVersion'
         @($mapped | ForEach-Object { $_.Parameter }) | Should -Contain 'AppTestTimeoutMinutes'
+        @($mapped | ForEach-Object { $_.Parameter }) | Should -Contain 'AlToolBatchSize'
         @($mapped | ForEach-Object { $_.Parameter }) | Should -Contain 'TestPermissionsMock'
         @($mapped | ForEach-Object { $_.Parameter }) | Should -Contain 'TestStateProbe'
         foreach ($entry in $mapped) {
@@ -680,6 +701,7 @@ Describe "Set-BcDevEnvRunner* (optional runner parts)" {
         $mockId = '40860557-a18d-42ad-aecb-22b7dd80dc80'
         $libraryId = 'd852d5d2-a39d-4179-baeb-f99a19e32510'
         $systemLibraryId = '9856ae4f-d1a7-46ef-89bb-6ef056398228'
+        $testLibrariesId = '5d86850b-0d76-4eca-bd7b-951ad998e997'
         function Get-RunnerJson { Get-Content -LiteralPath (Join-Path $runnerSource 'app.json') -Raw | ConvertFrom-Json }
         function Get-RunnerParts {
             $optional = Join-Path $runnerSource 'optional'
@@ -696,6 +718,7 @@ Describe "Set-BcDevEnvRunner* (optional runner parts)" {
         $mock = New-ManifestObject -Id $mockId -Name 'Permissions Mock' -Version '30.0.1.2'
         $library = New-ManifestObject -Id $libraryId -Name 'Application Test Library' -Version '30.0.3.4'
         $systemLibrary = New-ManifestObject -Id $systemLibraryId -Name 'System Application Test Library' -Version '30.0.5.6'
+        $testLibraries = New-ManifestObject -Id $testLibrariesId -Name 'Tests-TestLibraries' -Version '30.0.7.8'
         $other = New-ManifestObject -Id '11111111-1111-1111-1111-111111111111' -Name 'Other'
     }
 
@@ -704,6 +727,7 @@ Describe "Set-BcDevEnvRunner* (optional runner parts)" {
             Set-BcDevEnvRunnerPermissionsMock -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Should -BeNullOrEmpty
             Set-BcDevEnvRunnerApplicationTestLibrary -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Should -BeNullOrEmpty
             Set-BcDevEnvRunnerSystemApplicationTestLibrary -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Should -BeNullOrEmpty
+            Set-BcDevEnvRunnerTestLibraries -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Should -BeNullOrEmpty
         }
         Get-Content -LiteralPath (Join-Path $runnerSource 'app.json') -Raw | Should -Be $original
         Test-Path -LiteralPath (Join-Path $runnerSource 'optional') | Should -BeFalse
@@ -713,9 +737,10 @@ Describe "Set-BcDevEnvRunner* (optional runner parts)" {
         @{ Function = 'Set-BcDevEnvRunnerPermissionsMock'; Part = 'PermissionsMock'; File = 'BcDevEnvPermMockReset.Codeunit.al'; Id = '40860557-a18d-42ad-aecb-22b7dd80dc80'; Name = 'Permissions Mock'; Version = '30.0.1.2' }
         @{ Function = 'Set-BcDevEnvRunnerApplicationTestLibrary'; Part = 'ApplicationTestLibrary'; File = 'BcDevEnvTestMethodReset.Codeunit.al'; Id = 'd852d5d2-a39d-4179-baeb-f99a19e32510'; Name = 'Application Test Library'; Version = '30.0.3.4' }
         @{ Function = 'Set-BcDevEnvRunnerSystemApplicationTestLibrary'; Part = 'SystemApplicationTestLibrary'; File = 'BcDevEnvSysAppLibReset.Codeunit.al'; Id = '9856ae4f-d1a7-46ef-89bb-6ef056398228'; Name = 'System Application Test Library'; Version = '30.0.5.6' }
+        @{ Function = 'Set-BcDevEnvRunnerTestLibraries'; Part = 'TestLibraries'; File = 'BcDevEnvLazyPermissionBase.Codeunit.al'; Id = '5d86850b-0d76-4eca-bd7b-951ad998e997'; Name = 'Tests-TestLibraries'; Version = '30.0.7.8' }
     ) {
         param($Function, $Part, $File, $Id, $Name, $Version)
-        $apps = @($other, $mock, $library, $systemLibrary)
+        $apps = @($other, $mock, $library, $systemLibrary, $testLibraries)
         (& $Function -RunnerSource $runnerSource -PartSource $partSource -Apps $apps).Name | Should -Be $Name
         & $Function -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Out-Null
         Get-RunnerParts | Should -Be @($Part)
@@ -737,16 +762,18 @@ Describe "Set-BcDevEnvRunner* (optional runner parts)" {
         Set-BcDevEnvRunnerPermissionsMock -RunnerSource $runnerSource -PartSource $partSource -Apps @($other, $library) | Should -BeNullOrEmpty
         (Set-BcDevEnvRunnerApplicationTestLibrary -RunnerSource $runnerSource -PartSource $partSource -Apps @($other, $library)).Name | Should -Be 'Application Test Library'
         Set-BcDevEnvRunnerSystemApplicationTestLibrary -RunnerSource $runnerSource -PartSource $partSource -Apps @($other, $library) | Should -BeNullOrEmpty
+        Set-BcDevEnvRunnerTestLibraries -RunnerSource $runnerSource -PartSource $partSource -Apps @($other, $library) | Should -BeNullOrEmpty
         Get-RunnerParts | Should -Be @('ApplicationTestLibrary')
         $dependencies = @((Get-RunnerJson).dependencies)
         $dependencies.Count | Should -Be ($before.Count + 1)
-        @($dependencies | Where-Object { $_.id -in @($mockId, $systemLibraryId) }).Count | Should -Be 0
+        @($dependencies | Where-Object { $_.id -in @($mockId, $systemLibraryId, $testLibrariesId) }).Count | Should -Be 0
 
-        $apps = @($mock, $library, $systemLibrary)
+        $apps = @($mock, $library, $systemLibrary, $testLibraries)
         Set-BcDevEnvRunnerPermissionsMock -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Out-Null
         Set-BcDevEnvRunnerSystemApplicationTestLibrary -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Out-Null
-        Get-RunnerParts | Should -Be @('ApplicationTestLibrary', 'PermissionsMock', 'SystemApplicationTestLibrary')
-        @((Get-RunnerJson).dependencies).Count | Should -Be ($before.Count + 3)
+        Set-BcDevEnvRunnerTestLibraries -RunnerSource $runnerSource -PartSource $partSource -Apps $apps | Out-Null
+        Get-RunnerParts | Should -Be @('ApplicationTestLibrary', 'PermissionsMock', 'SystemApplicationTestLibrary', 'TestLibraries')
+        @((Get-RunnerJson).dependencies).Count | Should -Be ($before.Count + 4)
     }
 
     It "replaces an existing dependency with the installed version and an earlier copy of the part" {
