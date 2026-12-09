@@ -166,8 +166,8 @@ function Test-BcDevEnvIsRUProject {
 
     Test passes (from build/scripts/RunTestsInBcContainer.ps1 / ParallelTestExecution.psm1):
       pass 1: codeunits requiring isolation None/Codeunit with runner 130450;
-      pass 2: codeunits requiring isolation Disabled with runner 130451 - when the test type is
-              UnitTest or enableCleanTestCodeunitExecution is set.
+      pass 2: codeunits requiring isolation Disabled with runner 130451 (upstream's second app-level
+              phase, run for every test type except Legacy).
       Without a test type: a single pass over every test codeunit with runner 130450.
 #>
 function Get-BcDevEnvPipelinePlan {
@@ -242,12 +242,10 @@ function Get-BcDevEnvPipelinePlan {
         $plan.Passes = @([pscustomobject]@{ Name = 'All test codeunits'; TestType = ''; Isolation = ''; RunnerId = $script:IsolatedTestRunnerId })
     }
     else {
-        $passes = @([pscustomobject]@{ Name = "$testType (isolation None/Codeunit)"; TestType = $testType; Isolation = 'None'; RunnerId = $script:IsolatedTestRunnerId })
-        $cleanExecution = [bool](Get-BcDevEnvSetting -Settings $Settings -Name 'enableCleanTestCodeunitExecution' -Default $false)
-        if ($cleanExecution -or $testType -eq 'UnitTest') {
-            $passes += [pscustomobject]@{ Name = "$testType (isolation Disabled)"; TestType = $testType; Isolation = 'Disabled'; RunnerId = $script:IsolationDisabledTestRunnerId }
-        }
-        $plan.Passes = $passes
+        $plan.Passes = @(
+            [pscustomobject]@{ Name = "$testType (isolation None/Codeunit)"; TestType = $testType; Isolation = 'None'; RunnerId = $script:IsolatedTestRunnerId },
+            [pscustomobject]@{ Name = "$testType (isolation Disabled)"; TestType = $testType; Isolation = 'Disabled'; RunnerId = $script:IsolationDisabledTestRunnerId }
+        )
     }
 
     if ([bool](Get-BcDevEnvSetting -Settings $Settings -Name 'doNotRunTests' -Default $false)) {

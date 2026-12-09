@@ -25,6 +25,22 @@ public class DisabledTestCatalogTests
         Assert.Equal("7", entries[1].Bug);
     }
 
+    [Fact]
+    public void Parse_honors_scope_like_BCApps()
+    {
+        const string json = """
+[
+  { "codeunitName": "A", "method": "NoScope" },
+  { "codeunitName": "A", "method": "EmptyScope", "scope": "" },
+  { "codeunitName": "A", "method": "BCAppsScope", "scope": "BCApps" },
+  { "codeunitName": "A", "method": "NavScope", "scope": "NAV" }
+]
+""";
+        var entries = DisabledTestCatalog.Parse(json, "x.json");
+
+        Assert.Equal(new[] { "NoScope", "EmptyScope", "BCAppsScope" }, entries.Select(e => e.Method));
+    }
+
     [Theory]
     [InlineData("""[{ "codeunitName": "A" }]""")]
     [InlineData("""[{ "method": "M" }]""")]
@@ -32,6 +48,9 @@ public class DisabledTestCatalogTests
     [InlineData("""[1]""")]
     [InlineData("""42""")]
     [InlineData("""not json""")]
+    [InlineData("""[{ "codeunitName": "A", "method": "M", "scope": "nav" }]""")]
+    [InlineData("""[{ "codeunitName": "A", "method": "M", "scope": "Other" }]""")]
+    [InlineData("""[{ "codeunitName": "A", "method": "M", "scope": null }]""")]
     public void Parse_rejects_invalid_documents(string json)
     {
         Assert.Throws<BcDevEnvException>(() => DisabledTestCatalog.Parse(json, "bad.json"));

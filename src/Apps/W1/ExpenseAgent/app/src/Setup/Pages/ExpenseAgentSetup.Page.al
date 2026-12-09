@@ -66,14 +66,25 @@ page 6996 "Expense Agent Setup"
                 field("Exchange Rate for Expenses"; Rec."Exchange Rate for Expenses")
                 {
                 }
+#if not CLEAN30
                 field("Allow Prepayment-Cash Advance"; Rec."Allow Prepayment-Cash Advance")
                 {
+                    Visible = false;
+                    ObsoleteState = Pending;
+                    ObsoleteTag = '30.0';
+                    ObsoleteReason = 'This field is no longer required and will be removed in a future release.';
                 }
                 field("Allow Grp. of Trans. in Report"; Rec."Allow Grp. of Trans. in Report")
                 {
+                    Visible = false;
+                    ObsoleteState = Pending;
+                    ObsoleteTag = '30.0';
+                    ObsoleteReason = 'This field is no longer required and will be removed in a future release.';
                 }
+#endif
                 field("Allow VAT Reclaim"; Rec."Allow VAT Reclaim")
                 {
+                    ApplicationArea = VAT;
                 }
                 field("Expense Report Grouping"; Rec."Expense Report Grouping")
                 {
@@ -98,6 +109,7 @@ page 6996 "Expense Agent Setup"
                 }
                 field("Default VAT Bus. Posting Group"; Rec."Default VAT Bus. Posting Group")
                 {
+                    ApplicationArea = VAT;
                 }
                 field("Payment Methods Applied"; Rec."Payment Methods Applied")
                 {
@@ -230,6 +242,9 @@ page 6996 "Expense Agent Setup"
             {
                 Caption = 'Corporate Card';
 
+                field("Require Corporate Card"; Rec."Require Corporate Card")
+                {
+                }
                 field("Corp Card Default Provider"; Rec."Corp Card Default Provider")
                 {
                 }
@@ -297,6 +312,9 @@ page 6996 "Expense Agent Setup"
                 {
                 }
                 field("Display Anti-Corruption attestation"; Rec."Enable Anti-Corp. Statement")
+                {
+                }
+                field("Allow No Receipt"; Rec."Allow No Receipt")
                 {
                 }
                 field("Management Rules Applied"; Rec."Management Rules Applied")
@@ -423,6 +441,9 @@ page 6996 "Expense Agent Setup"
                 field("Percentage For Partial Day"; Rec."Percentage For Partial Day")
                 {
                 }
+                field("Partial Day Rounding Precision"; Rec."Partial Day Rounding Precision")
+                {
+                }
                 field("Reduction for Breakfast %"; Rec."Reduction for Breakfast %")
                 {
                 }
@@ -518,7 +539,7 @@ page 6996 "Expense Agent Setup"
                 }
                 action("Expense VAT Posting Setup")
                 {
-                    ApplicationArea = Basic, Suite;
+                    ApplicationArea = VAT;
                     Caption = 'Expense VAT Posting Setup';
                     Image = VATPostingSetup;
                     RunObject = Page "VAT Posting Setup";
@@ -538,7 +559,7 @@ page 6996 "Expense Agent Setup"
                     Caption = 'Apply default settings';
                     Image = SetupPayment;
                     ToolTip = 'Applies all default settings (number series, payment methods, posting groups, expense categories and subcategories, expense locations, and management rules) for the expense agent. Defaults that have already been applied are skipped.';
-                    Enabled = not (Rec."No. Series Applied" and Rec."Posting Groups Applied" and Rec."Exp. Categories Applied" and Rec."Exp. Locations Applied" and Rec."Management Rules Applied");
+                    Enabled = not (Rec."No. Series Applied" and Rec."Posting Groups Applied" and Rec."Exp. Categories Applied" and Rec."Exp. Locations Applied" and Rec."Management Rules Applied") or (Rec."Expense Vendor Nos." = '');
 
                     trigger OnAction()
                     begin
@@ -562,19 +583,15 @@ page 6996 "Expense Agent Setup"
                 action("Create Corp Card CSV Sample Scenario")
                 {
                     ApplicationArea = Basic, Suite;
-                    Caption = 'Create corp card CSV sample scenario';
+                    Caption = 'Create corp card samples';
                     Image = Import;
-                    ToolTip = 'Imports the 60 sample CSV transactions, creates and posts their expense reports, and creates and posts the settlement between CORPCARD and a local-currency bank account with a configured posting group.';
+                    ToolTip = 'Open corporate card providers to create and post a CSV or XML sample scenario for one provider at a time.';
 
                     trigger OnAction()
-                    var
-                        CreateCorpCardSetup: Codeunit "EA Create Corp Card Setup";
                     begin
-                        if not Confirm(CreateCorpCardCsvSampleScenarioQst, false) then
-                            exit;
-
-                        CreateCorpCardSetup.CreateCsvSampleScenario();
-                        Message(CorpCardCsvSampleScenarioCreatedMsg);
+                        Page.RunModal(Page::"EA Corp Card Providers");
+                        Rec.Get();
+                        CurrPage.Update(false);
                     end;
                 }
             }
@@ -637,8 +654,6 @@ page 6996 "Expense Agent Setup"
 
     var
         NotAuthorizedToViewSetupErr: Label 'You do not have permission to view the Expense Agent setup. Contact your administrator to be granted agent management rights.';
-        CreateCorpCardCsvSampleScenarioQst: Label 'This action imports and posts the corporate card CSV sample transactions, expense reports, and bank settlement. Do you want to continue?';
-        CorpCardCsvSampleScenarioCreatedMsg: Label 'The corporate card CSV sample scenario was created and posted.';
 #if not CLEAN29
         ActivatePolicyEvalQst: Label 'You are about to activate automated policy evaluation. By doing this, you acknowledge that this feature will consume additional AI credits. Continue?';
 #endif

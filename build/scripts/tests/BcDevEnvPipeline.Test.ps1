@@ -98,12 +98,13 @@ Describe "Get-BcDevEnvPipelinePlan" {
         $plan.ServerSettings | Should -Contain 'EnableTaskScheduler=false'
     }
 
-    It "prepares Contoso setup data for IntegrationTest and only adds the second pass with clean codeunit execution" {
+    It "prepares Contoso setup data for IntegrationTest with both isolation passes" {
         $plan = Get-BcDevEnvPipelinePlan -Settings (New-TestSettings @{ testType = 'IntegrationTest'; companyName = 'My Company' })
         $plan.CompanyCodeunits | Should -Be @('2', '5193:CreateSetupDemoData', '5691')
-        @($plan.Passes).Count | Should -Be 1
-        $plan = Get-BcDevEnvPipelinePlan -Settings (New-TestSettings @{ testType = 'IntegrationTest'; enableCleanTestCodeunitExecution = $true })
         @($plan.Passes).Count | Should -Be 2
+        $plan.Passes[0].Isolation | Should -Be 'None'
+        $plan.Passes[1].Isolation | Should -Be 'Disabled'
+        $plan.Passes[1].RunnerId | Should -Be 130451
     }
 
     It "prepares an evaluation company with all demo data and the task scheduler for Uncategorized" {

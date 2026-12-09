@@ -31,11 +31,16 @@ public sealed class DisabledTestVerification
 /// Loads the repository's DisabledTests files and converts them to the runner payload, mirroring
 /// the native AL-Go flow (Get-DisabledTestsForApp): for an app named "My App", every
 /// <c>&lt;DisabledTests root&gt;\My_App\*.json</c> file holds an array of
-/// <c>{ "codeunitId", "codeunitName", "method", "bug" }</c> objects. <c>method</c> may be '*' (whole
-/// codeunit) or contain '*'/'?' wildcards. Codeunit and method names match case-insensitively.
+/// <c>{ "codeunitId", "codeunitName", "method", "bug", "scope" }</c> objects. <c>method</c> may be '*'
+/// (whole codeunit) or contain '*'/'?' wildcards. Codeunit and method names match case-insensitively.
+/// The optional <c>scope</c> must be exactly "", "BCApps" or "NAV"; like BCApps, entries scoped to
+/// "NAV" are ignored.
 /// </summary>
 public sealed class DisabledTestCatalog
 {
+    private const string NavOnlyScope = "NAV";
+    private static readonly HashSet<string> ValidScopes = new(StringComparer.Ordinal) { "", "BCApps", NavOnlyScope };
+
     private readonly List<DisabledTestEntry> _entries;
 
     private DisabledTestCatalog(List<DisabledTestEntry> entries, List<string> sourceFiles)
@@ -126,6 +131,15 @@ public sealed class DisabledTestCatalog
                 if (string.IsNullOrWhiteSpace(codeunitName) || string.IsNullOrWhiteSpace(method))
                     throw new BcDevEnvException(
                         $"DisabledTests entry #{index} in '{source}' needs non-empty 'codeunitName' and 'method'.");
+                if (TryGetProperty(item, "scope", out var scopeElement))
+                {
+                    var scope = scopeElement.ValueKind == JsonValueKind.String ? scopeElement.GetString() : null;
+                    if (scope is null || !ValidScopes.Contains(scope))
+                        throw new BcDevEnvException(
+                            $"DisabledTests entry #{index} in '{source}' has an invalid 'scope': it must be empty, BCApps, or NAV.");
+                    if (scope == NavOnlyScope)
+                        continue;
+                }
                 int? codeunitId = null;
                 if (TryGetProperty(item, "codeunitId", out var idElement))
                 {

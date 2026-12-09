@@ -482,9 +482,11 @@ setting `bcdevenvTestStateProbe` (`true`/`on`, or `false`/`off`, the default).
 `<root>\<App_Name>\*.json` (spaces become `_`), exactly like the repository's
 `src\DisabledTests` layout used by `Get-DisabledTestsForApp`
 (`build\scripts\ParallelTestExecution.psm1`).
-Each file holds `{ "codeunitId", "codeunitName", "method", "bug" }` entries; `method`
+Each file holds `{ "codeunitId", "codeunitName", "method", "bug", "scope" }` entries; `method`
 may be `*` (whole codeunit) or contain `*`/`?` wildcards, and names match
-case-insensitively. Matching test methods are disabled in the suite **before**
+case-insensitively. `scope` is optional and, as in BCApps, must be exactly `""`,
+`BCApps` or `NAV` (any other value fails); entries scoped to `NAV` are ignored.
+Matching test methods are disabled in the suite **before**
 execution and appear in the JUnit report as
 `<skipped message="Disabled by DisabledTests"/>`. After the run the result is checked
 against the catalog: a disabled test that still ran, or a test the runner disabled
@@ -521,7 +523,7 @@ build mode it:
 
 1. reads the AL-Go settings of the project/build mode (`country`, `testType`,
    `companyName`, `doNotRunTests`, `doNotPublishApps`, `enableTaskScheduler`,
-   `enableCleanTestCodeunitExecution`, `runTestsInAllInstalledTestApps`), the
+   `runTestsInAllInstalledTestApps`), the
    dependency apps, the project's `.buildartifacts\Apps` and `.buildartifacts\TestApps`,
    and orders them by their `app.json` dependencies (apps excluded by the project's
    `PublishBcContainerApp.ps1` override are not installed);
