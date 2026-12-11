@@ -28,6 +28,8 @@ codeunit 139692 "Contract Renewal Test"
         LibraryRandom: Codeunit "Library - Random";
         LibraryUtility: Codeunit "Library - Utility";
         LibraryTestInitialize: Codeunit "Library - Test Initialize";
+        ActionNotPermittedForContractRenewalQuoteErr: Label 'This action is not allowed for contract Renewal Quotes.';
+        HeaderCannotBeChangedErr: Label 'You cannot make this change because the document is linked to a contract. If you still want to change the field, first delete this document and then make the change to the contract.';
         AddVendorServices: Boolean;
         ConfirmOption: Boolean;
         BaseCalculationPercentage: Decimal;
@@ -185,6 +187,7 @@ codeunit 139692 "Contract Renewal Test"
         SalesHeader: Record "Sales Header";
         LibraryERM: Codeunit "Library - ERM";
         SalesQuoteTestPage: TestPage "Sales Quote";
+        SalesQuoteTestPage2: TestPage "Sales Quote";
     begin
         Initialize();
         // Test: Changes in Header & Sales Line should be disallowed
@@ -197,9 +200,11 @@ codeunit 139692 "Contract Renewal Test"
         SalesQuoteTestPage.GoToRecord(SalesHeader);
         asserterror SalesQuoteTestPage."Currency Code".SetValue(LibraryERM.CreateCurrencyWithRandomExchRates());
 
-        // Check with direct validation
-        SalesHeader.Get(SalesHeader."Document Type"::Quote, SalesHeader."No.");
-        asserterror SalesHeader.Validate("Sell-to Customer No.", Customer."No.");
+        // Check the Sell-to Customer No. from the page as well: a direct Validate has no FieldNo, so the check would not run
+        SalesQuoteTestPage2.OpenEdit();
+        SalesQuoteTestPage2.GoToRecord(SalesHeader);
+        asserterror SalesQuoteTestPage2."Sell-to Customer No.".SetValue(Customer."No.");
+        Assert.ExpectedError(HeaderCannotBeChangedErr);
     end;
 
     [Test]
@@ -605,6 +610,7 @@ codeunit 139692 "Contract Renewal Test"
         SalesLine2.TestField(Description, ServiceObject.GetSerialNoDescription());
     end;
 
+    [HandlerFunctions('ConfirmHandler')]
     [Test]
     procedure DisallowSalesQuoteToInvoiceForContractRenewal()
     var
@@ -618,6 +624,7 @@ codeunit 139692 "Contract Renewal Test"
 
         ConfirmOption := true;
         asserterror Codeunit.Run(Codeunit::"Sales-Quote to Invoice Yes/No", SalesHeader);
+        Assert.ExpectedError(ActionNotPermittedForContractRenewalQuoteErr);
     end;
 
     [HandlerFunctions('ExchangeRateSelectionModalPageHandler,MessageHandler,SelectContractRenewalHandler')]

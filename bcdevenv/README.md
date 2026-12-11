@@ -747,11 +747,6 @@ Single-instance state of other apps is not reset, because the runner does not
 depend on them, and module isolated storage of another app cannot be cleared from the
 runner. Known cases, from the CI failures (cause not verified for each test):
 
-- Subscription Billing's `Document Change Management` sets its single-instance
-  `SkipContractSalesHeaderModifyCheck`/`SkipContractPurchaseHeaderModifyCheck` flags
-  before a document copy and resets them after it, so an error in between leaves them
-  set for the later codeunits (139692 ×2, 148157, 139912, 139913: `asserterror`
-  without an error);
 - the Shopify connector caches the API version expiry date in its module isolated
   storage for 10 days. An isolated codeunit's write is rolled back with the codeunit,
   but one that a codeunit with `RequiredTestIsolation = Disabled` commits stays for the
@@ -760,11 +755,38 @@ runner. Known cases, from the CI failures (cause not verified for each test):
   tests 148184, 148186, 148187, 148190 and 148206, and 139882 (`APIV2 - Salesperson/Purch
   E2E`, a `RandDec` commission of "4.80" read back as "4.8"), fail in ways that look
   seed-dependent;
-- 139624, 139657 and 135033 (`Password Dialog Test`, the `OK` of the change-password
-  dialog in a modal page handler) fail with `asserterror` raising no error, and 134685
-  (`Email Test.FailedAttachFromRelatedRecords`) reaches its page handler, which fails
-  with "Queue underflow", where the test expects an error first; no cause in the runner
-  has been found.
+- 134685 (`Email Test.FailedAttachFromRelatedRecords`) reaches its page handler, which
+  fails with "Queue underflow", where the test expects an error first; no cause in the
+  runner has been found.
+
+The AL tool runs the tests in a test page client session (`GuiAllowed` is true). There, a
+`Confirm`, `StrMenu` or `Message` without a handler does not fail: `Confirm` returns its
+default (usually `false`) and `Message` is ignored. The Test Runner raises an "Unhandled
+UI" error instead, and some tests relied on that error to satisfy an `asserterror`. Under
+the AL tool they fail with "An error was expected inside an ASSERTERROR statement". The
+following tests in this repository were changed so that they raise the error they test,
+and pass under both runners:
+
+- 139692 `Contract Renewal Test.DisallowSalesQuoteToInvoiceForContractRenewal` handles
+  the convert confirmation and expects the renewal quote error;
+- 139692 `Contract Renewal Test.CheckDisallowChangesToContractRenewalQuote` sets `Sell-to
+  Customer No.` on the page: a direct `Validate` has no `CurrFieldNo`, so the contract
+  check did not run and only the customer change confirmation was raised;
+- 148157 `Service Object Test.ExpectErrorOnChangeEndUserIfServiceObjectIsLinkedToContract`
+  links the subscription to a contract and changes the customer price group, so the
+  End-User check raises its error (the test had stopped at the change confirmation);
+- 139624 `E-Doc E2E Test.UIClickSendInWhenPendingResponseSuccess` (and its `CLEAN26`
+  variant): `Send` shows a message and raises no error, so the test captures the
+  message in a handler;
+- 139657 `ADL Migration Tests.AdlMigrationPageFailsIfNotSupported` opens the page as a
+  test page (its `OnOpenPage` error reaches the test) instead of with `Page.Run`
+  (whose error does not).
+
+An error raised in `OnQueryClosePage` does not reach the test under the AL tool (the
+`OK`/`Close` of a test page succeeds), so 135033 `Password Dialog
+Test.OpenPasswordChangeDialogWithCurrentPasswordEmptyTest` and 130052 `Business Skill UI
+Test.SkillCardActivationOnCloseRequiresText` are listed in
+`src\DisabledTests\System_Application_Test`.
 
 The container's client services use `NavUserPassword` authentication, like AL-Go's
 `Run-AlPipeline`. Under Windows authentication (the previous setting) `User Permissions
