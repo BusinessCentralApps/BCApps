@@ -37,6 +37,7 @@ codeunit 148157 "Service Object Test"
         NaturalNumberRatioErr: Label 'The ratio of ''%1'' and ''%2'' or vice versa must give a natural number.', Comment = '%1=Field Caption, %2=Field Caption';
         CurrentPeriodErr: Label 'Current Period cannot be used for The Date Formula.';
         ComplexFormulaErr: Label 'The Date Formula cannot be complex.';
+        EndUserCustomerChangeNotAllowedErr: Label 'The End-User cannot be changed because at least one Subscription Line is already linked to a contract.';
         IsInitialized: Boolean;
 
     #region Tests
@@ -1104,18 +1105,25 @@ codeunit 148157 "Service Object Test"
     var
         Customer: Record Customer;
         Customer2: Record Customer;
-        Item: Record Item;
+        CustomerContract: Record "Customer Subscription Contract";
+        CustomerPriceGroup: Record "Customer Price Group";
         ServiceObject: Record "Subscription Header";
     begin
         Initialize();
 
-        SetupServiceObjectWithServiceCommitment(Item, ServiceObject, false, false);
-        ServiceObject.SetHideValidationDialog(false);
-        ContractTestLibrary.CreateCustomer(Customer);
-        ServiceObject."End-User Customer No." := Customer."No.";
-        ServiceObject.Modify(false);
-        ContractTestLibrary.CreateCustomer(Customer2);
+        // LCY customers: a contract in a foreign currency opens the exchange rate selection page
+        ContractTestLibrary.CreateCustomerInLCY(Customer);
+        ContractTestLibrary.CreateCustomerContractAndCreateContractLinesForItems(CustomerContract, ServiceObject, Customer."No.");
+        // The check runs only when the change of the End-User changes the customer price group
+        ContractTestLibrary.CreateCustomerInLCY(Customer2);
+        LibrarySales.CreateCustomerPriceGroup(CustomerPriceGroup);
+        Customer2.Validate("Customer Price Group", CustomerPriceGroup.Code);
+        Customer2.Modify(false);
+
+        ServiceObject.Get(ServiceObject."No.");
+        ServiceObject.SetHideValidationDialog(true);
         asserterror ServiceObject.Validate("End-User Customer No.", Customer2."No.");
+        Assert.ExpectedError(EndUserCustomerChangeNotAllowedErr);
     end;
 
     [Test]

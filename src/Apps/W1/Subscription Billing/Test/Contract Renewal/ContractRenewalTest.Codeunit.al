@@ -28,6 +28,8 @@ codeunit 139692 "Contract Renewal Test"
         LibraryRandom: Codeunit "Library - Random";
         LibraryUtility: Codeunit "Library - Utility";
         LibraryTestInitialize: Codeunit "Library - Test Initialize";
+        ActionNotPermittedForContractRenewalQuoteErr: Label 'This action is not allowed for contract Renewal Quotes.';
+        HeaderCannotBeChangedErr: Label 'You cannot make this change because the document is linked to a contract. If you still want to change the field, first delete this document and then make the change to the contract.';
         AddVendorServices: Boolean;
         ConfirmOption: Boolean;
         BaseCalculationPercentage: Decimal;
@@ -185,11 +187,13 @@ codeunit 139692 "Contract Renewal Test"
         SalesHeader: Record "Sales Header";
         LibraryERM: Codeunit "Library - ERM";
         SalesQuoteTestPage: TestPage "Sales Quote";
+        SalesQuoteTestPage2: TestPage "Sales Quote";
     begin
         Initialize();
         // Test: Changes in Header & Sales Line should be disallowed
         ContractTestLibrary.CreateCustomer(Customer);
         CreateFakeContractRenewalQuote(SalesHeader);
+        MarkFakeQuoteAsContractRenewal(SalesHeader);
         Commit(); // retain data after asserterror
 
         // Check with validation from page (FieldNo must not be zero for check to work)
@@ -197,9 +201,11 @@ codeunit 139692 "Contract Renewal Test"
         SalesQuoteTestPage.GoToRecord(SalesHeader);
         asserterror SalesQuoteTestPage."Currency Code".SetValue(LibraryERM.CreateCurrencyWithRandomExchRates());
 
-        // Check with direct validation
-        SalesHeader.Get(SalesHeader."Document Type"::Quote, SalesHeader."No.");
-        asserterror SalesHeader.Validate("Sell-to Customer No.", Customer."No.");
+        // Check the Sell-to Customer No. from the page as well: a direct Validate has no FieldNo, so the check would not run
+        SalesQuoteTestPage2.OpenEdit();
+        SalesQuoteTestPage2.GoToRecord(SalesHeader);
+        asserterror SalesQuoteTestPage2."Sell-to Customer No.".SetValue(Customer."No.");
+        Assert.ExpectedError(HeaderCannotBeChangedErr);
     end;
 
     [Test]
@@ -605,6 +611,7 @@ codeunit 139692 "Contract Renewal Test"
         SalesLine2.TestField(Description, ServiceObject.GetSerialNoDescription());
     end;
 
+    [HandlerFunctions('ConfirmHandler')]
     [Test]
     procedure DisallowSalesQuoteToInvoiceForContractRenewal()
     var
@@ -614,10 +621,12 @@ codeunit 139692 "Contract Renewal Test"
         // Test: Regular conversion to Sales Invoice should be blocked
 
         CreateFakeContractRenewalQuote(SalesHeader);
+        MarkFakeQuoteAsContractRenewal(SalesHeader);
         SalesHeader.SetRecFilter();
 
         ConfirmOption := true;
         asserterror Codeunit.Run(Codeunit::"Sales-Quote to Invoice Yes/No", SalesHeader);
+        Assert.ExpectedError(ActionNotPermittedForContractRenewalQuoteErr);
     end;
 
     [HandlerFunctions('ExchangeRateSelectionModalPageHandler,MessageHandler,SelectContractRenewalHandler')]
@@ -1169,6 +1178,23 @@ codeunit 139692 "Contract Renewal Test"
     begin
         LibrarySales.CreateSalesQuoteForCustomerNo(SalesHeader, '');
         LibrarySales.CreateSalesLine(SalesLine, SalesHeader, SalesLine.Type::"Service Object", '', 1);
+    end;
+
+    local procedure MarkFakeQuoteAsContractRenewal(SalesHeader: Record "Sales Header")
+    var
+        SalesLine: Record "Sales Line";
+        SalesServiceCommitment: Record "Sales Subscription Line";
+    begin
+        // The contract renewal checks only run for a quote line with a Sales Subscription Line of process "Contract Renewal"
+        SalesLine.SetRange("Document Type", SalesHeader."Document Type");
+        SalesLine.SetRange("Document No.", SalesHeader."No.");
+        SalesLine.FindFirst();
+        SalesServiceCommitment.Init();
+        SalesServiceCommitment."Document Type" := SalesLine."Document Type";
+        SalesServiceCommitment."Document No." := SalesLine."Document No.";
+        SalesServiceCommitment."Document Line No." := SalesLine."Line No.";
+        SalesServiceCommitment.Process := Enum::Process::"Contract Renewal";
+        SalesServiceCommitment.Insert(false);
     end;
 
     local procedure DeleteAllContracts()

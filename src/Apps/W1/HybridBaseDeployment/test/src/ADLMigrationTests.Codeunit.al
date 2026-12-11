@@ -9,6 +9,7 @@ codeunit 139657 "ADL Migration Tests"
         Assert: Codeunit Assert;
         LibraryHybridManagement: Codeunit "Library - Hybrid Management";
         LibraryVariableStorage: Codeunit "Library - Variable Storage";
+        AdlMigrationNotAllowedErr: Label 'Azure Data Lake migration is not available. You must first set up the cloud migration for a supported on-premises ERP product.';
 
     local procedure Initialize()
     var
@@ -115,6 +116,8 @@ codeunit 139657 "ADL Migration Tests"
 
     [Test]
     procedure AdlMigrationPageFailsIfNotSupported()
+    var
+        CloudMigrationAdlSetup: TestPage "Cloud Migration ADL Setup";
     begin
         // [SCENARIO 345772] ADL Migration page fails to oppen if not supported
         Initialize();
@@ -124,9 +127,10 @@ codeunit 139657 "ADL Migration Tests"
 
         // [WHEN] User launches the ADL setup page
         Commit();
-        asserterror Page.Run(Page::"Cloud Migration ADL Setup");
+        asserterror CloudMigrationAdlSetup.OpenEdit();
 
         // [THEN] The page fails to open
+        Assert.ExpectedError(AdlMigrationNotAllowedErr);
     end;
 
     [Test]

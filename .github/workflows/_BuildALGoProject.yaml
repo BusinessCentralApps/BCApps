@@ -212,7 +212,7 @@ jobs:
           Add-Content -Encoding UTF8 -Path $env:GITHUB_ENV -Value "NeedsContext=$needsContextPath"
 
       - name: Build
-        uses: microsoft/AL-Go/Actions/RunPipeline@ea8d8a61e8d3968406c09635951edb7f0f95200a
+        uses: ./.github/actions/RunBcDevEnvPipeline
         if: steps.DetermineBuildProject.outputs.BuildIt == 'True'
         env:
           Secrets: '${{ steps.ReadSecrets.outputs.Secrets }}'
@@ -228,6 +228,7 @@ jobs:
           baselineWorkflowRunId: ${{ inputs.baselineWorkflowRunId }}
           baselineWorkflowSHA: ${{ inputs.baselineWorkflowSHA }}
           previousAppsPath: ${{ steps.DownloadPreviousRelease.outputs.PreviousAppsPath }}
+          licenseSecretName: licenseFileUrl
 
       - name: Run Tests
         uses: microsoft/AL-Go/Actions/RunTests@ea8d8a61e8d3968406c09635951edb7f0f95200a
@@ -391,6 +392,9 @@ jobs:
 
       - name: Cleanup
         if: always() && steps.DetermineBuildProject.outputs.BuildIt == 'True'
+        # Best effort: the bcdevenv action removes its own container and image, and hosted runners are
+        # sometimes started without a running Docker engine, where PipelineCleanup would fail the job.
+        continue-on-error: true
         uses: microsoft/AL-Go/Actions/PipelineCleanup@ea8d8a61e8d3968406c09635951edb7f0f95200a
         with:
           shell: ${{ inputs.shell }}
