@@ -767,14 +767,19 @@ the AL tool they fail with "An error was expected inside an ASSERTERROR statemen
 following tests in this repository were changed so that they raise the error they test,
 and pass under both runners:
 
-- 139692 `Contract Renewal Test.DisallowSalesQuoteToInvoiceForContractRenewal` handles
-  the convert confirmation and expects the renewal quote error;
-- 139692 `Contract Renewal Test.CheckDisallowChangesToContractRenewalQuote` sets `Sell-to
-  Customer No.` on the page: a direct `Validate` has no `CurrFieldNo`, so the contract
-  check did not run and only the customer change confirmation was raised;
+- 139692 `Contract Renewal Test.DisallowSalesQuoteToInvoiceForContractRenewal` and
+  `CheckDisallowChangesToContractRenewalQuote`: the fake renewal quote had no Sales
+  Subscription Line with process "Contract Renewal", so it was not a renewal quote and
+  the renewal checks never ran. The tests now add that line, handle the convert
+  confirmation (the first test) and set `Sell-to Customer No.` on the page (the second
+  test; a direct `Validate` has no `CurrFieldNo`, so the check would not run), and
+  expect the renewal errors;
 - 148157 `Service Object Test.ExpectErrorOnChangeEndUserIfServiceObjectIsLinkedToContract`
   links the subscription to a contract and changes the customer price group, so the
-  End-User check raises its error (the test had stopped at the change confirmation);
+  End-User check raises its error (the test had stopped at the change confirmation). It
+  uses LCY customers: for a contract in a foreign currency the setup opens the exchange
+  rate selection page, which without a handler does not return OK under the AL tool, and
+  the setup stops with an empty error;
 - 139624 `E-Doc E2E Test.UIClickSendInWhenPendingResponseSuccess` (and its `CLEAN26`
   variant): `Send` shows a message and raises no error, so the test captures the
   message in a handler;

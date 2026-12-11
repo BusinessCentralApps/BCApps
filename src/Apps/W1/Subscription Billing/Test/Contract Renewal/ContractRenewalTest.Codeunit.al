@@ -193,6 +193,7 @@ codeunit 139692 "Contract Renewal Test"
         // Test: Changes in Header & Sales Line should be disallowed
         ContractTestLibrary.CreateCustomer(Customer);
         CreateFakeContractRenewalQuote(SalesHeader);
+        MarkFakeQuoteAsContractRenewal(SalesHeader);
         Commit(); // retain data after asserterror
 
         // Check with validation from page (FieldNo must not be zero for check to work)
@@ -620,6 +621,7 @@ codeunit 139692 "Contract Renewal Test"
         // Test: Regular conversion to Sales Invoice should be blocked
 
         CreateFakeContractRenewalQuote(SalesHeader);
+        MarkFakeQuoteAsContractRenewal(SalesHeader);
         SalesHeader.SetRecFilter();
 
         ConfirmOption := true;
@@ -1176,6 +1178,23 @@ codeunit 139692 "Contract Renewal Test"
     begin
         LibrarySales.CreateSalesQuoteForCustomerNo(SalesHeader, '');
         LibrarySales.CreateSalesLine(SalesLine, SalesHeader, SalesLine.Type::"Service Object", '', 1);
+    end;
+
+    local procedure MarkFakeQuoteAsContractRenewal(SalesHeader: Record "Sales Header")
+    var
+        SalesLine: Record "Sales Line";
+        SalesServiceCommitment: Record "Sales Subscription Line";
+    begin
+        // The contract renewal checks only run for a quote line with a Sales Subscription Line of process "Contract Renewal"
+        SalesLine.SetRange("Document Type", SalesHeader."Document Type");
+        SalesLine.SetRange("Document No.", SalesHeader."No.");
+        SalesLine.FindFirst();
+        SalesServiceCommitment.Init();
+        SalesServiceCommitment."Document Type" := SalesLine."Document Type";
+        SalesServiceCommitment."Document No." := SalesLine."Document No.";
+        SalesServiceCommitment."Document Line No." := SalesLine."Line No.";
+        SalesServiceCommitment.Process := Enum::Process::"Contract Renewal";
+        SalesServiceCommitment.Insert(false);
     end;
 
     local procedure DeleteAllContracts()

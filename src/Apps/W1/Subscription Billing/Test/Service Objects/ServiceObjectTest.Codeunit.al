@@ -1103,6 +1103,7 @@ codeunit 148157 "Service Object Test"
     [Test]
     procedure ExpectErrorOnChangeEndUserIfServiceObjectIsLinkedToContract()
     var
+        Customer: Record Customer;
         Customer2: Record Customer;
         CustomerContract: Record "Customer Subscription Contract";
         CustomerPriceGroup: Record "Customer Price Group";
@@ -1110,9 +1111,11 @@ codeunit 148157 "Service Object Test"
     begin
         Initialize();
 
-        ContractTestLibrary.CreateCustomerContractAndCreateContractLinesForItems(CustomerContract, ServiceObject, '');
+        // LCY customers: a contract in a foreign currency opens the exchange rate selection page
+        ContractTestLibrary.CreateCustomerInLCY(Customer);
+        ContractTestLibrary.CreateCustomerContractAndCreateContractLinesForItems(CustomerContract, ServiceObject, Customer."No.");
         // The check runs only when the change of the End-User changes the customer price group
-        ContractTestLibrary.CreateCustomer(Customer2);
+        ContractTestLibrary.CreateCustomerInLCY(Customer2);
         LibrarySales.CreateCustomerPriceGroup(CustomerPriceGroup);
         Customer2.Validate("Customer Price Group", CustomerPriceGroup.Code);
         Customer2.Modify(false);
