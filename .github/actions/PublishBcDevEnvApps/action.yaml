@@ -1,0 +1,22 @@
+name: Publish bcdevenv apps
+description: Publish the BCApps install set with CLI dependency ordering
+inputs:
+  project:
+    description: AL-Go project path
+    required: true
+  install-apps-json:
+    description: DownloadProjectDependencies app paths or JSON file
+    default: ''
+  install-test-apps-json:
+    description: DownloadProjectDependencies test app paths or JSON file
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        BCDEVENV_PROJECT: ${{ inputs.project }}
+        BCDEVENV_INSTALL_APPS: ${{ inputs.install-apps-json }}
+        BCDEVENV_INSTALL_TEST_APPS: ${{ inputs.install-test-apps-json }}
+      run: |
+        & "$env:GITHUB_ACTION_PATH\PublishBcDevEnvApps.ps1" -Project $env:BCDEVENV_PROJECT -InstallAppsJson $env:BCDEVENV_INSTALL_APPS -InstallTestAppsJson $env:BCDEVENV_INSTALL_TEST_APPS

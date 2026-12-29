@@ -1,0 +1,114 @@
+Describe 'bcdevenv local actions' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\..\BcDevEnvActions.psm1" -Force -DisableNameChecking
+        $script:originalSettings = $env:Settings
+        $script:originalWorkspace = $env:GITHUB_WORKSPACE
+        $script:repoRoot = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+        $env:GITHUB_WORKSPACE = $script:repoRoot
+        function New-TestAppPackage {
+            param([string] $Path, [string] $Name)
+            $stream = [IO.MemoryStream]::new()
+            $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+            $writer = [IO.StreamWriter]::new($zip.CreateEntry('NavxManifest.xml').Open())
+            $writer.Write("<Package><App Id='$([guid]::NewGuid())' Name='$Name' Publisher='Microsoft' Version='1.0.0.0'/></Package>")
+            $writer.Dispose()
+            $zip.Dispose()
+            [IO.File]::WriteAllBytes($Path, ([byte[]](0, 1, 2, 3) + $stream.ToArray()))
+            $stream.Dispose()
+        }
+    }
+    AfterAll {
+        $env:Settings = $script:originalSettings
+        $env:GITHUB_WORKSPACE = $script:originalWorkspace
+    }
+    It 'honors compile-only and disabled-test settings and normalizes the base country' {
+        $env:Settings = '{"workspaceCompilation":{"enabled":true},"country":"base","doNotPublishApps":true,"doNotRunTests":true}'
+        $context = Get-BcDevEnvContext '.'
+        $context.Skip | Should -BeTrue
+        $context.RunTests | Should -BeFalse
+        $context.Country | Should -Be 'w1'
+    }
+    It 'rejects unsupported Legacy and RU execution rather than reporting success' {
+        $env:Settings = '{"workspaceCompilation":{"enabled":true},"testType":"Legacy"}'
+        { Get-BcDevEnvContext '.' } | Should -Throw '*Legacy*'
+        $env:Settings = '{"workspaceCompilation":{"enabled":true},"projectName":"Tests (RU)"}'
+        { Get-BcDevEnvContext '.' } | Should -Throw '*RU*'
+    }
+    It 'fails when an AL-Go dependency list file is missing' {
+        { Read-BcDevEnvAppList "$TestDrive\missing.json" } | Should -Throw '*does not exist*'
+    }
+    It 'preserves wrapped dependency test apps without selecting them by default' {
+        $path = Join-Path $TestDrive 'dependency.app'
+        New-TestAppPackage $path 'Dependency Tests'
+        $entries = @(Resolve-BcDevEnvAppEntries -Entries @("($path)") -Kind TestApp)
+        $entries.Count | Should -Be 1
+        $entries[0].Wrapped | Should -BeTrue
+        $app = [pscustomobject]@{ Kind = 'TestApp'; Wrapped = $true; Path = $path; Name = 'Dependency Tests' }
+        $plan = [pscustomobject]@{ RunTestsInAllInstalledTestApps = $false }
+        @(Get-BcDevEnvTestAppSelection -InstalledApps @($app) -ProjectPath $TestDrive -Plan $plan).Count | Should -Be 0
+        $plan.RunTestsInAllInstalledTestApps = $true
+        @(Get-BcDevEnvTestAppSelection -InstalledApps @($app) -ProjectPath $TestDrive -Plan $plan).Count | Should -Be 1
+    }
+    It 'excludes native apps not to publish and parses NAVX headers' {
+        $project = Join-Path $TestDrive 'project'
+        $folder = Join-Path $project '.buildartifacts\TestApps'
+        New-Item $folder -ItemType Directory -Force | Out-Null
+        New-TestAppPackage (Join-Path $folder 'excluded.app') 'Library - No Transactions'
+        New-TestAppPackage (Join-Path $folder 'included.app') 'Example Tests'
+        $apps = @(Get-BcDevEnvInstallSet $project)
+        $apps.Count | Should -Be 1
+        $apps[0].Name | Should -Be 'Example Tests'
+        $apps[0].Kind | Should -Be 'TestApp'
+    }
+    It 'selects typed test apps through native country metadata and Legacy buckets' {
+        $selected = @(Get-BcDevEnvNativeTestAppNames -Country w1 -TestType UnitTest -InstalledAppNames @('System Application Test', 'Tests-Local', 'Not a BCApps test'))
+        $selected | Should -Contain 'System Application Test'
+        $selected | Should -Not -Contain 'Tests-Local'
+        $selected | Should -Not -Contain 'Not a BCApps test'
+    }
+    It 'discovers disabled tests outside the CLI source copy' {
+        New-Item "$TestDrive\src\DisabledTests" -ItemType Directory -Force | Out-Null
+        New-Item "$TestDrive\bcdevenv\DisabledTests" -ItemType Directory -Force | Out-Null
+        $roots = @(Get-BcDevEnvDisabledTestsRoots $TestDrive)
+        $roots.Count | Should -Be 1
+        $roots[0] | Should -Be "$TestDrive\src\DisabledTests"
+    }
+    It 'passes all selected apps, disabled roots and unstable lists to a single CLI run' {
+        $context = [pscustomobject]@{
+            ProjectPath = $TestDrive; CompanyName = 'Empty Company'; TestType = 'UnitTest'
+            Settings = [pscustomobject]@{ bcdevenvAlToolBatchSize = 1 }
+        }
+        $arguments = @(Get-BcDevEnvTestArguments -Context $context -Container 'bcdev-tests' -Apps @(
+            [pscustomobject]@{ Path = 'C:\apps\one.app' }, [pscustomobject]@{ Path = 'C:\apps\two.app' }
+        ) -DisabledRoots @('C:\src\DisabledTests') -UnstableLists @('C:\upstream.json', 'C:\local.json'))
+        @($arguments | Where-Object { $_ -eq '--app' }).Count | Should -Be 2
+        @($arguments | Where-Object { $_ -eq '--unstable-tests' }).Count | Should -Be 2
+        $arguments | Should -Contain '--disabled-tests'
+        $arguments | Should -Contain 'Empty Company'
+        $arguments | Should -Contain (Join-Path $TestDrive '.buildartifacts\TestResults.xml')
+        $arguments | Should -Not -Contain '--allow-failures'
+        $arguments | Should -Not -Contain '--password'
+    }
+    Context 'CLI result handling' {
+        BeforeEach {
+            $script:previousCli = $env:BCDEVENV_CLI
+            $env:BCDEVENV_CLI = 'C:\cli\bcdevenv.dll'
+        }
+        AfterEach { $env:BCDEVENV_CLI = $script:previousCli }
+        It 'retains exit 3 and the failure report without treating infrastructure errors as tests' {
+            Mock dotnet -ModuleName BcDevEnvActions {
+                $global:LASTEXITCODE = 3
+                '{"failed":1,"tolerated":0}'
+            }
+            $result = Invoke-BcDevEnvCli -Arguments @('test', 'run') -AllowedExitCodes @(0, 3)
+            $result.ExitCode | Should -Be 3
+            $result.Result.failed | Should -Be 1
+            Mock dotnet -ModuleName BcDevEnvActions { $global:LASTEXITCODE = 1; '{"failed":0}' }
+            { Invoke-BcDevEnvCli -Arguments @('test', 'run') -AllowedExitCodes @(0, 3) } | Should -Throw '*exit 1*'
+        }
+        It 'rejects a success exit without a structured result' {
+            Mock dotnet -ModuleName BcDevEnvActions { $global:LASTEXITCODE = 0 }
+            { Invoke-BcDevEnvCli -Arguments @('app', 'publish') } | Should -Throw '*no JSON*'
+        }
+    }
+}

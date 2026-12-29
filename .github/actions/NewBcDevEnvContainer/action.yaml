@@ -1,0 +1,14 @@
+name: New bcdevenv container
+description: Build an empty database image and start a healthy BC container
+inputs:
+  project:
+    description: AL-Go project path
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        BCDEVENV_PROJECT: ${{ inputs.project }}
+      run: |
+        & "$env:GITHUB_ACTION_PATH\NewBcDevEnvContainer.ps1" -Project $env:BCDEVENV_PROJECT

@@ -1,0 +1,8 @@
+name: Remove bcdevenv container
+description: Remove this job's container and image, including on failure
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        & "$env:GITHUB_ACTION_PATH\RemoveBcDevEnvContainer.ps1"

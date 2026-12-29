@@ -18,6 +18,7 @@
   "numberOfTenantsForTesting": 4,
   "enableChurnBasedTesting": true,
   "maxTestAppReruns": 2,
+  "bcdevenvAlToolBatchSize": 1,
   "failOn": "newWarning",
   "workspaceCompilation": {
     "enabled": true,
@@ -169,7 +170,10 @@
     "src/Layers/*",
     "src/DisabledTests/*",
     ".github/workflows/PullRequestHandler.yaml",
-    ".github/workflows/_BuildALGoProject.yaml"
+    ".github/workflows/_BuildALGoProject.yaml",
+    ".github/actions/*BcDevEnv*/*",
+    "build/scripts/BcDevEnvActions.psm1",
+    "bcdevenv/*"
   ],
   "PullRequestTrigger": "pull_request",
   "ALDoc": {

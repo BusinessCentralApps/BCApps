@@ -1535,7 +1535,7 @@ codeunit 139624 "E-Doc E2E Test"
     // UI Tests
 
     [Test]
-    [HandlerFunctions('EDocServicesPageHandler')]
+    [HandlerFunctions('EDocServicesPageHandler,SendingErrStateMessageHandler')]
     procedure UIClickSendInWhenPendingResponseSuccess()
     var
         EDocument: Record "E-Document";
@@ -1563,8 +1563,8 @@ codeunit 139624 "E-Doc E2E Test"
         LibraryVariableStorage.Enqueue(EDocumentService);
         EDocumentPage.OpenView();
         EDocumentPage.GoToRecord(EDocument);
-        asserterror EDocumentPage.Send.Invoke();
-        Assert.ExpectedError(SendingErrStateErr);
+        EDocumentPage.Send.Invoke();
+        Assert.ExpectedMessage(SendingErrStateErr, LibraryVariableStorage.DequeueText());
 
         // Clean up
         LibraryLowerPermission.SetOutsideO365Scope();
@@ -2289,6 +2289,12 @@ codeunit 139624 "E-Doc E2E Test"
         EDocumentService2 := Variant;
         EDocServicesPage.GoToRecord(EDocumentService2);
         EDocServicesPage.OK().Invoke();
+    end;
+
+    [MessageHandler]
+    internal procedure SendingErrStateMessageHandler(Message: Text[1024])
+    begin
+        LibraryVariableStorage.Enqueue(Message);
     end;
 
     [ConfirmHandler]
@@ -3063,7 +3069,7 @@ codeunit 139624 "E-Doc E2E Test"
     // UI Tests
 
     [Test]
-    [HandlerFunctions('EDocServicesPageHandler')]
+    [HandlerFunctions('EDocServicesPageHandler,SendingErrStateMessageHandler')]
     internal procedure UIClickSendInWhenPendingResponseSuccess26()
     var
         EDocument: Record "E-Document";
@@ -3091,8 +3097,8 @@ codeunit 139624 "E-Doc E2E Test"
         LibraryVariableStorage.Enqueue(EDocumentService);
         EDocumentPage.OpenView();
         EDocumentPage.GoToRecord(EDocument);
-        asserterror EDocumentPage.Send.Invoke();
-        Assert.ExpectedError(SendingErrStateErr);
+        EDocumentPage.Send.Invoke();
+        Assert.ExpectedMessage(SendingErrStateErr, LibraryVariableStorage.DequeueText());
 
         UnbindSubscription(EDocImplState);
     end;

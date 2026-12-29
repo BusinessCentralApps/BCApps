@@ -1,0 +1,26 @@
+name: Setup bcdevenv
+description: Build the pinned CLI source and download the AL tool
+inputs:
+  project:
+    description: AL-Go project path
+    required: true
+  build-mode:
+    description: AL-Go build mode
+    default: Default
+outputs:
+  enabled:
+    description: Whether the project needs publishing
+    value: ${{ steps.setup.outputs.enabled }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      with:
+        dotnet-version: 10.0.x
+    - id: setup
+      shell: pwsh
+      env:
+        BCDEVENV_PROJECT: ${{ inputs.project }}
+        BCDEVENV_BUILD_MODE: ${{ inputs.build-mode }}
+      run: |
+        & "$env:GITHUB_ACTION_PATH\SetupBcDevEnv.ps1" -Project $env:BCDEVENV_PROJECT -BuildMode $env:BCDEVENV_BUILD_MODE

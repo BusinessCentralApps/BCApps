@@ -12,6 +12,14 @@
           "build/projects/Apps US"
         ]
       }
+    },
+    {
+      "repositories": [
+        "BCApps"
+      ],
+      "settings": {
+        "gitHubRunner": "windows-2022"
+      }
     }
   ]
 }
