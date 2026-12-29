@@ -1,0 +1,228 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using BcDevEnv.Cli.Infra;
+
+namespace BcDevEnv.Cli.V2;
+
+public sealed record ArtifactSet(string Platform, string Application, string Version, string Country);
+
+public interface IArtifactService
+{
+    Task<ArtifactSet> AcquireAsync(CommandRequest request);
+    Task<string> LicenseAsync(string source, string directory, CancellationToken cancellationToken);
+}
+
+public sealed class ArtifactService : IArtifactService
+{
+    private readonly HttpClient http;
+    private readonly string cache;
+
+    public ArtifactService() : this(new HttpClient { Timeout = TimeSpan.FromMinutes(30) },
+        Environment.GetEnvironmentVariable("BCDEVENV_CACHE") ??
+        Path.Combine(Environment.CurrentDirectory, ".bcdevenv", "artifacts")) { }
+
+    public ArtifactService(HttpClient http, string cache)
+    {
+        this.http = http;
+        this.cache = Path.GetFullPath(cache);
+    }
+
+    public async Task<ArtifactSet> AcquireAsync(CommandRequest request)
+    {
+        var country = request.GetOr("country", "w1").ToLowerInvariant();
+        var type = request.GetOr("type", "sandbox");
+        if (type is not ("sandbox" or "onprem")) throw new UsageException("--type must be sandbox or onprem.");
+        var version = request.Get("version");
+        var explicitUrl = request.Get("artifact-url");
+        if (explicitUrl is null && (!Version.TryParse(version, out var parsed) || parsed.Revision < 0))
+            throw new UsageException("--version must contain four numeric components unless --artifact-url is supplied.");
+        Nav.NavServerService.ApplicationFamilyFor(country);
+        if (explicitUrl is null)
+        {
+            var platformFolder = await ExtractWithFallbackAsync([
+                new Uri($"https://bcinsider-fvh2ekdjecfjd6gk.b02.azurefd.net/platform/{version}/platform"),
+                new Uri($"https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/{type}/{version}/platform")], request.CancellationToken);
+            string applicationFolder;
+            try
+            {
+                applicationFolder = await ExtractWithFallbackAsync([
+                    new Uri($"https://bcinsider-fvh2ekdjecfjd6gk.b02.azurefd.net/{type}/{version}/{country}"),
+                    new Uri($"https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/{type}/{version}/{country}")], request.CancellationToken);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                if (!request.GetOr("apps", "none").Equals("none", StringComparison.OrdinalIgnoreCase))
+                    throw new BcDevEnvException($"No application artifact exists for {version}/{country}. Microsoft apps must match the platform version; supply --artifact-url for the exact matching application artifact.");
+                applicationFolder = Path.Combine(cache, $"{version}-{country}-no-application");
+                Directory.CreateDirectory(applicationFolder);
+            }
+            return new(platformFolder, applicationFolder, version!, country);
+        }
+        var url = explicitUrl ?? $"https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/{type}/{version}/{country}";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https")
+            throw new UsageException("--artifact-url must be an absolute HTTPS URL.");
+        var application = await ExtractAsync(uri, request.CancellationToken);
+        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(application, "manifest.json"), request.CancellationToken));
+        var root = manifest.RootElement;
+        version = Text(root, "version") ?? version ?? throw new BcDevEnvException("The application artifact manifest has no version.");
+        country = (Text(root, "country") ?? country).ToLowerInvariant();
+        var platformVersion = Text(root, "platform") ?? version;
+        Uri platformUri;
+        if (Uri.TryCreate(platformVersion, UriKind.Absolute, out var absolute) && absolute.Scheme == "https")
+            platformUri = absolute;
+        else
+        {
+            var builder = new UriBuilder(uri);
+            var segments = builder.Path.TrimEnd('/').Split('/');
+            if (segments.Length < 4) throw new UsageException("Artifact URL must identify a type, version and country.");
+            segments[^2] = platformVersion;
+            segments[^1] = "platform";
+            builder.Path = string.Join('/', segments);
+            platformUri = builder.Uri;
+        }
+        var platform = await ExtractAsync(platformUri, request.CancellationToken);
+        return new(platform, application, version, country);
+    }
+
+    private async Task<string> ExtractWithFallbackAsync(IReadOnlyList<Uri> sources, CancellationToken ct)
+    {
+        for (var index = 0; index < sources.Count; index++)
+        {
+            try { return await ExtractAsync(sources[index], ct); }
+            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Forbidden && index < sources.Count - 1) { }
+        }
+        throw new BcDevEnvException("No matching artifact was found.");
+    }
+
+    private static string? Text(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private async Task<string> ExtractAsync(Uri uri, CancellationToken ct)
+    {
+        Directory.CreateDirectory(cache);
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uri.AbsoluteUri)));
+        var destination = Path.Combine(cache, key);
+        if (File.Exists(Path.Combine(destination, ".complete"))) return destination;
+        var staging = Path.Combine(cache, key + "." + Guid.NewGuid().ToString("N"));
+        var archive = staging + ".zip";
+        try
+        {
+            await DownloadAsync(uri, archive, ct);
+            Directory.CreateDirectory(staging);
+            using var zip = ZipFile.OpenRead(archive);
+            foreach (var entry in zip.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = Path.GetFullPath(Path.Combine(staging, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
+                if (!target.StartsWith(staging + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    throw new BcDevEnvException("Artifact archive contains a path outside its extraction directory.");
+                if (entry.Name.Length == 0) { Directory.CreateDirectory(target); continue; }
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await using var input = entry.Open();
+                await using var output = File.Create(target);
+                await input.CopyToAsync(output, ct);
+            }
+            await File.WriteAllTextAsync(Path.Combine(staging, ".complete"), "complete", ct);
+            try { Directory.Move(staging, destination); }
+            catch (IOException) when (File.Exists(Path.Combine(destination, ".complete"))) { }
+            return destination;
+        }
+        finally
+        {
+            if (File.Exists(archive)) File.Delete(archive);
+            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+        }
+    }
+
+    private async Task DownloadAsync(Uri uri, string destination, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+                response.EnsureSuccessStatusCode();
+                await using var input = await response.Content.ReadAsStreamAsync(ct);
+                await using var output = File.Create(destination);
+                await input.CopyToAsync(output, ct);
+                return;
+            }
+            catch (HttpRequestException ex) when (attempt < 2 &&
+                (ex.StatusCode is null || (int)ex.StatusCode >= 500 || (int)ex.StatusCode == 429))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), ct);
+            }
+            catch (IOException) when (attempt < 2) { await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), ct); }
+        }
+    }
+
+    public async Task<string> LicenseAsync(string source, string directory, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "license.bclicense");
+        if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            await DownloadAsync(uri, target, cancellationToken);
+        else
+        {
+            if (!File.Exists(source)) throw new UsageException($"License file not found: '{source}'.");
+            File.Copy(source, target, true);
+        }
+        return target;
+    }
+}
+
+public static class ImageFileSystem
+{
+    public static void CopyTree(string source, string destination, CancellationToken ct)
+    {
+        if (!Directory.Exists(source)) throw new BcDevEnvException($"Required image content is missing: '{source}'.");
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            ct.ThrowIfCancellationRequested();
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, true);
+        }
+        foreach (var directory in Directory.EnumerateDirectories(source))
+        {
+            if (Path.GetFullPath(destination).StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || Path.GetFullPath(directory).Equals(Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
+                continue;
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                throw new BcDevEnvException($"Cannot stage a symbolic link/junction in image content: '{directory}'.");
+            CopyTree(directory, Path.Combine(destination, Path.GetFileName(directory)), ct);
+        }
+    }
+
+    public static string ToolRoot()
+    {
+        var configured = Environment.GetEnvironmentVariable("BCDEVENV_TOOL_ROOT");
+        if (configured is not null) return Path.GetFullPath(configured);
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "container", "Dockerfile"))) return dir.FullName;
+        throw new BcDevEnvException("Container content not found beside the executable. Reinstall the complete package or set BCDEVENV_TOOL_ROOT.");
+    }
+}
+
+public sealed class DockerClient(IProcessRunner runner)
+{
+    public async Task<ProcessResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken ct, string? input = null)
+    {
+        var result = await runner.RunAsync("docker", arguments, ct, standardInput: input);
+        if (result.ExitCode != 0)
+            throw new BcDevEnvException(input is null
+                ? $"Docker {arguments.FirstOrDefault()} failed: {result.StandardError.Trim()}"
+                : "Container credential configuration failed. Inspect the container service health and retry; secret-bearing process output was suppressed.");
+        return result;
+    }
+
+    public async Task RequireWindowsAsync(CancellationToken ct)
+    {
+        var result = await RunAsync(["info", "--format", "{{.OSType}}"], ct);
+        if (!result.StandardOutput.Trim().Equals("windows", StringComparison.OrdinalIgnoreCase))
+            throw new BcDevEnvException("Docker must be running Windows containers. Switch Docker to Windows containers and retry.");
+    }
+}

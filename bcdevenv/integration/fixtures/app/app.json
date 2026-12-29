@@ -1,0 +1,9 @@
+{
+  "id": "b9e7e64b-0a36-46f3-89bd-580f8da67180",
+  "name": "BcDevEnv Integration Sample",
+  "publisher": "BusinessCentralApps",
+  "version": "1.0.0.0",
+  "platform": "30.0.0.0",
+  "runtime": "14.0",
+  "idRanges": [{ "from": 50150, "to": 50150 }]
+}
