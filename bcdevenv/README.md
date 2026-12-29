@@ -85,6 +85,61 @@ Additional image provisioning options preserve CI use cases: repeatable
 Private `provision`, `serve` and `set-password` entrypoints are image internals,
 not public CLI commands.
 
+For an app-empty container, admin initialization temporarily uses data-defined
+System permissions and creates all-object `SUPER` through native management
+cmdlets. A per-instance marker stores the original permission mode and admin
+identities, never passwords. No application is installed implicitly. Once an
+installed app provides AL `SUPER`, app publication restores the original mode
+(normally AL permissions), restarts the server once, and verifies/regrants
+canonical System-scope `SUPER` before proceeding. Detection reads app object
+metadata and installed-package identities, not the legacy bootstrap role.
+Failed completion retains the marker for retry; without an AL `SUPER` provider,
+bootstrap intentionally remains active. Container tests require completed modern
+permissions or fail with an infrastructure error. Existing app-backed servers
+are unchanged.
+The exact BC 30.0.59099.0 runtime still consumes this setting: `ServerUserSettings`
+declares it with `ConfigSettingAttribute` and `InternalUseOnly=true`, and NCL's
+`PermissionProvider` and aggregate/metadata permission providers branch on its
+value. The native management script documents filtering internal settings at
+their compiled defaults; absence from in-memory output is not evidence of
+removal. Only that specific missing-setting response falls back to the file
+getter. Restoration
+still requires a successful stop/start and canonical assignment verification;
+a failed restart retains the recovery marker even if the file was updated.
+Before/after restart diagnostics also inspect native `-InMemory -AsXml` loaded
+keys and report only the permission-key presence/value, never configuration XML.
+Modern completion verifies installed AL `SUPER` metadata, a Running NST, and
+native canonical administrator regrant/readback. It does not gate on BC30's
+`Get-NAVServerPermissionSet`: that command lists the system tenant's traditional
+permission-set table, not the default tenant's AL aggregate. Completed container
+test defense also requires a canonical runtime `SUPER` assignment. Each guard
+reports its result and bounded non-secret counts/scope/app-ID details.
+
+Readiness failures report the last failing component and probe output. Web probes
+follow redirects to a working response; developer probes use `GET /dev/packages`
+with the symbol-download publisher/name/version/tenant query and permit anonymous
+authentication challenges without sending secrets. An empty-app BC package-not-found
+response also proves that handler is reachable; generic HTTP.sys 404s and unsupported
+method responses do not. Developer diagnostics include the exact probe URL, server
+header, bounded/redacted response body, and developer service configuration.
+The symbol-download query and BC's package-not-found response are also visible in
+[Microsoft AL's symbol-download diagnostics](https://github.com/microsoft/AL/issues/7984).
+Creation also records one bounded, non-gating web probe before credential
+configuration; full SQL/BC/web/developer readiness remains mandatory afterward.
+IIS startup prepares the platform's writable resource folders, loads the worker
+profile, and registers the BC web event sources. Failed web probes capture bounded
+HTTP error details, IIS status/substatus/Win32 codes, ANCM stdout and application
+events before rollback. Known passwords are redacted from host-side diagnostics.
+Native Windows PowerShell uses only its own built-in modules for IIS and readiness;
+the embedded PS7 management host retains its separate bundled module search path.
+Both process runners also isolate other local Windows PowerShell utility/remoting
+children. Docker build/exec processes use the container environment, not the CLI's
+process-local SDK module path.
+The generated service certificate is configured through the key present in the
+platform template (`ServicesCertificateThumbprint` on BC30). Its public
+certificate is trusted only inside the image without disabling certificate
+validation. The private key stays non-exportable, readable by the service identity.
+
 ### Target selection
 
 `app publish`, `app list` and `test run` require **exactly one**:
@@ -107,10 +162,22 @@ bcdevenv app publish .\App.app --environment Sandbox --tenant '<tenant-id>' `
 ```
 
 On-premises options also include `--odata-port` (default 7048); `--company`
-selects the company. SaaS service principals need Business Central application
+selects the company. Non-container on-premises listing/dependency validation uses
+the standard Automation v2 API over the OData port; enable/reach that API.
+Normal publishing uses AL tool development endpoints and does not require
+PowerShell remoting. **Publish-only (`--no-install`)** needs native management
+access on-premises; remote servers require a PowerShell 7 remoting endpoint.
+SaaS development APIs always install, so SaaS publish-only fails explicitly.
+SaaS service principals need Business Central application
 registration and sufficient permissions. SaaS request composition is unit-tested;
 live SaaS authentication, tenant permissions and test execution require validation
 against a real tenant and cannot be established by Windows-container CI.
+
+| Target | Publish + install / list | Publish only (`--no-install`) | App tests |
+|---|---|---|---|
+| bcdevenv container | Supported via native container management/AL tool. | Supported via container management. | Supported. |
+| Generic on-premises | Supported with reachable Automation/development APIs. | Requires native management access or PowerShell 7 remoting; otherwise explicit error. | Supported with reachable development/OData APIs. |
+| SaaS | Supported with Entra authentication. | Explicitly unsupported: development publication installs the app. | Supported with Entra authentication and required framework packages; live tenant validation required. |
 
 The CLI acquires `Microsoft.Dynamics.BusinessCentral.Development.Tools`
 **30.0.44.47290-beta** unless `--altool-version`, `--altool` or
@@ -125,10 +192,21 @@ otherwise the pinned/requested package is cached under `BCDEVENV_CACHE`.
 The companion runner selects tests and resets application area, permissions mock,
 work date, random seed, single-instance state and last error between codeunits.
 Optional integration parts are compiled against installed test libraries.
+If the Microsoft Test Runner is missing, its dependency closure is acquired from
+an official application artifact matching the target platform exactly and
+published automatically. `BCDEVENV_TEST_ARTIFACT_URL` supplies an authorized
+exact-platform artifact when public discovery is unavailable. System Application
+must already be installed; an incompatible/inaccessible framework artifact fails
+explicitly rather than substituting another platform.
 AL tool `runtests` executes in a **client session**, so TestPages work. Each batch
 is a fresh client session; use `--batch-size 1` for maximum codeunit separation.
 The transient batch-start HTTP 401 is retried. Company/test-category preparation
 and isolation selection are handled by the CLI.
+New companies run Company-Initialize (codeunit 2) when available. For
+`All`, `UnitTest`, and `AITest`, instances without Base Application continue with
+an explicit warning when that codeunit is absent. `IntegrationTest` and
+`Uncategorized` require their initialization objects; missing objects and
+initialization failures remain infrastructure errors.
 
 Disabled catalog files are JSON arrays of
 `{ "codeunitId": 50151, "codeunitName": "...", "method": "Method" }`;
@@ -153,6 +231,8 @@ Global options work at every command level:
 `-v|--verbosity quiet|minimal|normal|detailed|diagnostic`,
 `-o|--output text|json`, and `--no-color` (also `NO_COLOR`).
 **stdout contains only the result**; logs/errors/progress go to stderr.
+Image builds report preparation stages and stream Docker build progress to
+stderr; `quiet` and `minimal` suppress informational progress.
 JSON mode produces one JSON document. Errors are concise and actionable;
 stack traces are reserved for diagnostic verbosity.
 
@@ -175,8 +255,10 @@ in the error. Running/in-use resources require explicit `--force` for removal.
 | `BCDEVENV_PASSWORD` | Default UserPassword secret. Override the variable name with `--password-env`; alternatively redirect stdin with `--password-stdin`. |
 | `BCDEVENV_USERNAME` | Default username (otherwise `admin`). |
 | `BCDEVENV_CLIENT_SECRET` | SaaS client secret; override with `--client-secret-env`. |
+| `BCDEVENV_ACCESS_TOKEN` | Existing Entra access token for SaaS requests. |
 | `BCDEVENV_CACHE` | Download/tool cache location. |
 | `BCDEVENV_ALTOOL` | Existing AL tool executable/DLL. |
+| `BCDEVENV_TEST_ARTIFACT_URL` | Authorized application artifact with an exact target-platform match for missing Microsoft test framework prerequisites. |
 | `BCDEVENV_VERBOSITY` | Default log detail. |
 | `NO_COLOR` | Disable terminal color. |
 
@@ -188,6 +270,10 @@ and version, packs the .NET tool, and checks vendored pipeline consumers.
 exercises empty/MS-app images, UserPassword containers, dependency-ordered sample
 app publication, idempotency, disabled exclusion, unstable tolerance, JUnit and
 failure exit codes. The default platform follows BCApps main, **30.0.59099.0**.
+The full publish/test flow uses that empty platform image and source-built
+Microsoft test dependencies. A separate **29.2.59433.60533** public W1 sandbox
+artifact exercises `--apps "System Application"` and installed-app verification without silently
+substituting versions in the pinned platform flow.
 
 In this repository, the local `bcdevenv-pipeline` action and three-job CI workflow
 use the same public command surface. Compilation and AL-Go settings remain

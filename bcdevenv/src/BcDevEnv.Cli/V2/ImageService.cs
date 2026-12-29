@@ -78,8 +78,11 @@ public sealed class ImageService : IImageService
             return new(new { image = tag, removed = true });
         }
         if (operation != "build") throw new UsageException($"Unknown image operation '{operation}'.");
+        Log.Info("Validating Docker availability and Windows-container mode...");
         await docker.RequireWindowsAsync(ct);
+        Log.Info($"Resolving BC artifacts (version={request.Get("version") ?? "from artifact URL"}, country={request.GetOr("country", "w1")}, apps={request.GetOr("apps", "none")})...");
         var artifact = await artifacts.AcquireAsync(request);
+        Log.Info($"Artifacts ready for BC {artifact.Version}/{artifact.Country}; resolving application dependencies...");
         var selection = request.GetOr("apps", "none");
         var customFiles = NavAppService.ResolveAppFiles(request.GetAll("app-file"));
         var custom = customFiles.Count > 0 ? catalog.ReadFiles(artifact.Platform, customFiles) : [];
@@ -97,13 +100,16 @@ public sealed class ImageService : IImageService
         try
         {
             var root = toolRoot();
+            Log.Info("Staging Dockerfile and container setup scripts...");
             foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "container")))
                 File.Copy(file, Path.Combine(context, Path.GetFileName(file)), true);
 
             var service = Directory.EnumerateFiles(artifact.Platform, "Microsoft.Dynamics.Nav.Server.exe", SearchOption.AllDirectories)
                 .Select(Path.GetDirectoryName).FirstOrDefault() ?? throw new BcDevEnvException("The platform artifact contains no service tier.");
+            Log.Info("Staging BC service-tier binaries...");
             ImageFileSystem.CopyTree(service!, Path.Combine(context, "binaries", "Service"), ct);
             var web = Path.Combine(artifact.Platform, "WebClient");
+            Log.Info("Staging BC web-client binaries and test mock assemblies...");
             ImageFileSystem.CopyTree(web, Path.Combine(context, "binaries", "WebClient"), ct);
             foreach (var mock in Directory.EnumerateDirectories(artifact.Platform, "Mock Assemblies", SearchOption.AllDirectories))
                 ImageFileSystem.CopyTree(mock, Path.Combine(context, "binaries", "Service", "Add-Ins"), ct);
@@ -120,6 +126,7 @@ public sealed class ImageService : IImageService
                     .FirstOrDefault(p => Path.GetFileName(p).Equals("Cronus.bclicense", StringComparison.OrdinalIgnoreCase)
                         || Path.GetFileName(p).Equals("Cronus.flf", StringComparison.OrdinalIgnoreCase));
             string? licenseLeaf = null;
+            Log.Info("Staging license and optional application packages...");
             if (license is not null)
                 licenseLeaf = Path.GetFileName(await artifacts.LicenseAsync(license, Path.Combine(context, "license"), ct));
             if (apps.Count > 0 && licenseLeaf is null)
@@ -136,12 +143,14 @@ public sealed class ImageService : IImageService
             var project = Path.Combine(root, "src", "BcDevEnv.Cli", "BcDevEnv.Cli.csproj");
             if (File.Exists(project))
             {
-                var publish = await runner.RunAsync("dotnet", ["publish", project, "-c", "Release", "-r", "win-x64",
-                    "--self-contained", "true", "-p:PublishSingleFile=false", "-o", cli], ct);
+                Log.Info("Publishing the CLI runtime from source for in-image provisioning...");
+                var publish = await runner.RunStreamingAsync("dotnet", ["publish", project, "-c", "Release", "-r", "win-x64",
+                    "--self-contained", "true", "-p:PublishSingleFile=false", "-o", cli], ct, Log.Info);
                 if (publish.ExitCode != 0) throw new BcDevEnvException($"Could not stage CLI: {publish.StandardError}");
             }
             else
             {
+                Log.Info("Staging the packaged CLI runtime (no source SDK required)...");
                 ImageFileSystem.CopyTree(executableContentRoot(), cli, ct);
                 if (!File.Exists(Path.Combine(cli, "bcdevenv.dll")))
                     throw new BcDevEnvException("The package has no bcdevenv.dll. Install the complete Windows CLI package.");
@@ -163,7 +172,9 @@ public sealed class ImageService : IImageService
             if (request.Get("isolation") is { } isolation) { args.Add("--isolation"); args.Add(isolation); }
             if (request.Flag("no-cache")) args.Add("--no-cache");
             args.Add(context);
-            await docker.RunAsync(args, ct);
+            Log.Info($"Building image '{tagName}' for BC {artifact.Version}/{artifact.Country} with {apps.Count} app(s); Docker build output follows...");
+            await docker.BuildAsync(args, ct);
+            Log.Success($"Built image '{tagName}'.");
             return new(new { image = tagName, version = artifact.Version, country = artifact.Country,
                 apps = apps.Select(a => new { id = a.Id, name = a.Name, publisher = a.Publisher, version = a.Version }).ToArray() });
         }
@@ -172,7 +183,11 @@ public sealed class ImageService : IImageService
             // Docker can complete a layer/tag concurrently with cancellation; never remove a pre-existing tag.
             throw new OperationCanceledException($"Image build cancelled. Docker may retain cached layers or image '{tagName}'; inspect image list before removing it.", ct);
         }
-        finally { Directory.Delete(context, true); }
+        finally
+        {
+            Log.Info("Cleaning the staged Docker build context...");
+            Directory.Delete(context, true);
+        }
     }
 
     public static string DefaultBaseImage() => $"mcr.microsoft.com/windows/servercore:{(Environment.OSVersion.Version.Build >= 26100 ? "ltsc2025" : "ltsc2022")}";

@@ -10,7 +10,8 @@ namespace BcDevEnv.Cli.Testing;
 public sealed class TestPreparation(IAlToolService tool, IAppPublisher apps, ITestFileSystem files,
     IProcessRunner processes, HttpMessageHandler? http = null,
     Func<TargetConnection, CommandRequest, Task<string>>? tokenProvider = null,
-    ITestFrameworkPrerequisite? frameworkPrerequisite = null) : ITestPreparation
+    ITestFrameworkPrerequisite? frameworkPrerequisite = null,
+    Action<string>? warning = null) : ITestPreparation
 {
     public const string RunnerId = "b7f1d6c2-6a1e-4d3a-9d7c-9a2b5e4f0c11";
     private readonly NavTestService _nav = new(http);
@@ -105,9 +106,15 @@ public sealed class TestPreparation(IAlToolService tool, IAppPublisher apps, ITe
                 System.Text.Json.JsonSerializer.Serialize(new { companyName = company, evaluation = TestService.TestType(request) == 3 ? "true" : "false" }),
                 cancellationToken);
         }
-        await _nav.InvokeAsync(options, "InitializeTestData",
+        var initialization = await _nav.InvokeAsync(options, "InitializeTestData",
             System.Text.Json.JsonSerializer.Serialize(new { testType = TestService.TestType(request).ToString(System.Globalization.CultureInfo.InvariantCulture), created }),
             cancellationToken);
+        const string diagnosticPrefix = "initialized; ";
+        if (initialization.StartsWith(diagnosticPrefix, StringComparison.Ordinal))
+        {
+            Action<string> logWarning = warning ?? Log.Warn;
+            logWarning(initialization[diagnosticPrefix.Length..]);
+        }
         return mock;
     }
 

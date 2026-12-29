@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using BcDevEnv.Cli.Infra;
 using BcDevEnv.Cli.Testing;
 using BcDevEnv.Cli.V2;
 using Xunit;
@@ -9,28 +10,15 @@ namespace BcDevEnv.Cli.Tests;
 
 public sealed class V2TestPreparationTests
 {
-    [Fact]
-    public async Task CloudPreparationCompilesOptionalPartsCreatesCompanyAndIsIdempotent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloudPreparationCompilesOptionalPartsCreatesCompanyAndIsIdempotent(bool missingBaseApplication)
     {
-        var files = new Files();
-        var source = Path.Combine(AppContext.BaseDirectory, "testrunner");
-        var optional = Path.Combine(AppContext.BaseDirectory, "testrunner-optional", "PermissionsMock");
-        files.CreateDirectory(source);
-        files.CreateDirectory(optional);
-        files.Content[Path.Combine(source, "app.json")] = """
-            {"id":"b7f1d6c2-6a1e-4d3a-9d7c-9a2b5e4f0c11","name":"BcDevEnv Test Runner","version":"30.0.0.0","target":"OnPrem",
-            "platform":"30.0.0.0","dependencies":[
-            {"id":"63ca2fa4-4f03-4f2b-a480-172fef340d3f","name":"System Application","publisher":"Microsoft","version":"30.0.0.0"},
-            {"id":"23de40a6-dfe8-4f80-80db-d70f83ce8caf","name":"Test Runner","publisher":"Microsoft","version":"30.0.0.0"}]}
-            """;
-        files.Content[Path.Combine(source, "src", "Core.al")] = "codeunit 50100 Core {}";
-        files.Content[Path.Combine(optional, "Mock.al")] = "codeunit 50111 Mock {}";
-        files.Content[Path.Combine(Environment.CurrentDirectory, "alc.dll")] = "";
-        var processes = new Compiler(files);
-        var apps = new Apps(processes);
-        var tool = new Tool();
-        var http = new Actions();
-        var preparation = new TestPreparation(tool, apps, files, processes, http, (_, _) => Task.FromResult("test-token"));
+        var warnings = new List<string>();
+        const string skipped = "Company initialization skipped: codeunit 2 is not installed (Base Application is absent).";
+        var http = new Actions { InitializationResult = missingBaseApplication ? "initialized; " + skipped : "initialized" };
+        var (preparation, files, processes, apps, tool) = CreateFixture(http, warnings.Add);
         var request = new CommandRequest();
         request.Values["company"] = ["New Company"];
         var target = new TargetConnection { Environment = "Sandbox", Tenant = "example.com" };
@@ -49,6 +37,53 @@ public sealed class V2TestPreparationTests
         Assert.Equal(new[] { "CreateCompany", "InitializeTestData", "CreateCompany", "InitializeTestData" }, http.Calls);
         Assert.All(http.Tokens, token => Assert.Equal("Bearer test-token", token));
         Assert.DoesNotContain(files.Directories, d => Path.GetFileName(d).StartsWith("runner-", StringComparison.Ordinal));
+        Assert.Equal(missingBaseApplication ? new[] { skipped, skipped } : Array.Empty<string>(), warnings);
+    }
+
+    [Theory]
+    [InlineData("All", "Existing codeunit 2 raised a runtime initialization error.")]
+    [InlineData("IntegrationTest", "Mandatory company initialization codeunit 2 is not installed.")]
+    [InlineData("Uncategorized", "Mandatory application codeunit 5691 is not installed.")]
+    public async Task CompanyAndMandatoryDemoInitializationErrorsPropagateWithoutWarnings(string testType, string error)
+    {
+        var warnings = new List<string>();
+        var http = new Actions { InitializationError = error };
+        var (preparation, _, _, _, _) = CreateFixture(http, warnings.Add);
+        var request = new CommandRequest();
+        request.Values["company"] = ["New Company"];
+        request.Values["test-type"] = [testType];
+
+        var failure = await Assert.ThrowsAsync<BcDevEnvException>(() => preparation.EnsureAsync(
+            new TargetConnection { Environment = "Sandbox", Tenant = "example.com" }, request));
+
+        Assert.Contains(error, failure.Message);
+        Assert.Equal(new[] { "CreateCompany", "InitializeTestData" }, http.Calls);
+        Assert.Empty(warnings);
+    }
+
+    private static (TestPreparation Preparation, Files Files, Compiler Compiler, Apps Apps, Tool Tool) CreateFixture(
+        Actions http, Action<string> warning)
+    {
+        var files = new Files();
+        var source = Path.Combine(AppContext.BaseDirectory, "testrunner");
+        var optional = Path.Combine(AppContext.BaseDirectory, "testrunner-optional", "PermissionsMock");
+        files.CreateDirectory(source);
+        files.CreateDirectory(optional);
+        files.Content[Path.Combine(source, "app.json")] = """
+            {"id":"b7f1d6c2-6a1e-4d3a-9d7c-9a2b5e4f0c11","name":"BcDevEnv Test Runner","version":"30.0.0.0","target":"OnPrem",
+            "platform":"30.0.0.0","dependencies":[
+            {"id":"63ca2fa4-4f03-4f2b-a480-172fef340d3f","name":"System Application","publisher":"Microsoft","version":"30.0.0.0"},
+            {"id":"23de40a6-dfe8-4f80-80db-d70f83ce8caf","name":"Test Runner","publisher":"Microsoft","version":"30.0.0.0"}]}
+            """;
+        files.Content[Path.Combine(source, "src", "Core.al")] = "codeunit 50100 Core {}";
+        files.Content[Path.Combine(optional, "Mock.al")] = "codeunit 50111 Mock {}";
+        files.Content[Path.Combine(Environment.CurrentDirectory, "alc.dll")] = "";
+        var processes = new Compiler(files);
+        var apps = new Apps(processes);
+        var tool = new Tool();
+        var preparation = new TestPreparation(tool, apps, files, processes, http, (_, _) => Task.FromResult("test-token"),
+            warning: warning);
+        return (preparation, files, processes, apps, tool);
     }
 
     private sealed class Tool : IAlToolService
@@ -111,6 +146,8 @@ public sealed class V2TestPreparationTests
     {
         public List<string> Calls { get; } = [];
         public List<string?> Tokens { get; } = [];
+        public string InitializationResult { get; init; } = "initialized";
+        public string? InitializationError { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Tokens.Add(request.Headers.Authorization?.ToString());
@@ -126,8 +163,16 @@ public sealed class V2TestPreparationTests
             {
                 Assert.Equal("true", body["created"]!.GetValue<string>());
                 Assert.Contains("company=New%20Company", request.RequestUri.Query);
+                if (InitializationError is { } error)
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(error) };
             }
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"value":"true"}""", Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    value = action == "CreateCompany" ? "true" : InitializationResult,
+                }), Encoding.UTF8, "application/json"),
+            };
         }
     }
 

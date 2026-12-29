@@ -12,6 +12,15 @@ public static class ProvisionCommand
 {
     public static int Run(ParsedArgs a)
     {
+        if (a.Flag("complete-permission-bootstrap"))
+        {
+            var instance = a.Require("instance");
+            using var runspace = new NavRunspace();
+            runspace.ImportManagementModules();
+            var result = new SuperPermissionBootstrap(runspace.Invoke).Complete(instance, a.Flag("require-modern-permissions"));
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { restored = result.Restored, modern = result.Modern }));
+            return 0;
+        }
         if (a.Flag("configure")) return ConfigureRuntime();
         var contextDir = a.GetOr("context", Environment.CurrentDirectory);
         var manifest = BuildManifest.Load(Path.Combine(contextDir, "build-manifest.json"));
@@ -58,7 +67,8 @@ public static class ProvisionCommand
             AuthenticationNames.ServerCredentialType(manifest.CredentialType));
         var certificate = Path.Combine(contextDir, "certificate-thumbprint.txt");
         if (File.Exists(certificate))
-            server.SetConfiguration(manifest.ServerInstance, "ClientServicesCertificateThumbprint", File.ReadAllText(certificate).Trim());
+            ConfigureServiceCertificate(Path.Combine(Paths.ServiceFolderForProvision(), "CustomSettings.config"),
+                File.ReadAllText(certificate).Trim(), (key, value) => server.SetConfiguration(manifest.ServerInstance, key, value));
 
         // Test-run settings (as AL-Go's NewBcContainer sets them for test containers) and a per-call
         // OData ceiling high enough for the largest test codeunit. Best-effort: older platforms may
@@ -140,6 +150,17 @@ public static class ProvisionCommand
 
         Log.Success($"Provisioned server instance '{manifest.ServerInstance}'.");
         return 0;
+    }
+
+    internal static void ConfigureServiceCertificate(string settingsPath, string thumbprint, Action<string, string> setConfiguration)
+    {
+        var settings = System.Xml.Linq.XDocument.Load(settingsPath);
+        var supported = settings.Descendants("add").Select(setting => setting.Attribute("key")?.Value).ToHashSet();
+        var keys = new[] { "ServicesCertificateThumbprint", "ClientServicesCertificateThumbprint" }
+            .Where(supported.Contains).ToArray();
+        if (keys.Length == 0)
+            throw new BcDevEnvException("The platform configuration has no supported service authentication certificate setting.");
+        foreach (var key in keys) setConfiguration(key, thumbprint);
     }
 
     private static int ConfigureRuntime()

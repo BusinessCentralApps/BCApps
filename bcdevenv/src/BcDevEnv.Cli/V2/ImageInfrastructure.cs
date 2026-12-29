@@ -41,12 +41,14 @@ public sealed class ArtifactService : IArtifactService
         Nav.NavServerService.ApplicationFamilyFor(country);
         if (explicitUrl is null)
         {
+            Log.Info($"Acquiring platform artifact {version}...");
             var platformFolder = await ExtractWithFallbackAsync([
                 new Uri($"https://bcinsider-fvh2ekdjecfjd6gk.b02.azurefd.net/platform/{version}/platform"),
                 new Uri($"https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/{type}/{version}/platform")], request.CancellationToken);
             string applicationFolder;
             try
             {
+                Log.Info($"Acquiring matching {type} application artifact {version}/{country}...");
                 applicationFolder = await ExtractWithFallbackAsync([
                     new Uri($"https://bcinsider-fvh2ekdjecfjd6gk.b02.azurefd.net/{type}/{version}/{country}"),
                     new Uri($"https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/{type}/{version}/{country}")], request.CancellationToken);
@@ -57,6 +59,7 @@ public sealed class ArtifactService : IArtifactService
                     throw new BcDevEnvException($"No application artifact exists for {version}/{country}. Microsoft apps must match the platform version; supply --artifact-url for the exact matching application artifact.");
                 applicationFolder = Path.Combine(cache, $"{version}-{country}-no-application");
                 Directory.CreateDirectory(applicationFolder);
+                Log.Warn($"No application artifact exists for {version}/{country}; continuing with the requested platform-only image. Supply --license if required.");
             }
             return new(platformFolder, applicationFolder, version!, country);
         }
@@ -64,6 +67,7 @@ public sealed class ArtifactService : IArtifactService
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https")
             throw new UsageException("--artifact-url must be an absolute HTTPS URL.");
         var application = await ExtractAsync(uri, request.CancellationToken);
+        Log.Info("Reading the application artifact manifest to resolve its matching platform...");
         using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(application, "manifest.json"), request.CancellationToken));
         var root = manifest.RootElement;
         version = Text(root, "version") ?? version ?? throw new BcDevEnvException("The application artifact manifest has no version.");
@@ -104,13 +108,18 @@ public sealed class ArtifactService : IArtifactService
         Directory.CreateDirectory(cache);
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uri.AbsoluteUri)));
         var destination = Path.Combine(cache, key);
-        if (File.Exists(Path.Combine(destination, ".complete"))) return destination;
+        if (File.Exists(Path.Combine(destination, ".complete")))
+        {
+            Log.Info("Using a completed artifact from the local cache.");
+            return destination;
+        }
         var staging = Path.Combine(cache, key + "." + Guid.NewGuid().ToString("N"));
         var archive = staging + ".zip";
         try
         {
             await DownloadAsync(uri, archive, ct);
             Directory.CreateDirectory(staging);
+            Log.Info("Download complete; extracting artifact...");
             using var zip = ZipFile.OpenRead(archive);
             foreach (var entry in zip.Entries)
             {
@@ -127,6 +136,7 @@ public sealed class ArtifactService : IArtifactService
             await File.WriteAllTextAsync(Path.Combine(staging, ".complete"), "complete", ct);
             try { Directory.Move(staging, destination); }
             catch (IOException) when (File.Exists(Path.Combine(destination, ".complete"))) { }
+            Log.Info("Artifact extraction complete.");
             return destination;
         }
         finally
@@ -144,17 +154,35 @@ public sealed class ArtifactService : IArtifactService
             {
                 using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
                 response.EnsureSuccessStatusCode();
+                var length = response.Content.Headers.ContentLength;
+                Log.Info($"Downloading from {uri.Host}{(length is not null ? $" ({length.Value / 1048576d:F1} MiB)" : "")}...");
                 await using var input = await response.Content.ReadAsStreamAsync(ct);
                 await using var output = File.Create(destination);
-                await input.CopyToAsync(output, ct);
+                var buffer = new byte[1024 * 1024];
+                long downloaded = 0;
+                var nextProgress = DateTimeOffset.UtcNow.AddSeconds(10);
+                int count;
+                while ((count = await input.ReadAsync(buffer, ct)) != 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, count), ct);
+                    downloaded += count;
+                    if (DateTimeOffset.UtcNow < nextProgress) continue;
+                    Log.Info($"Downloaded {downloaded / 1048576d:F1} MiB{(length is > 0 ? $" / {length.Value / 1048576d:F1} MiB ({100d * downloaded / length.Value:F0}%)" : "")}...");
+                    nextProgress = DateTimeOffset.UtcNow.AddSeconds(10);
+                }
                 return;
             }
             catch (HttpRequestException ex) when (attempt < 2 &&
                 (ex.StatusCode is null || (int)ex.StatusCode >= 500 || (int)ex.StatusCode == 429))
             {
+                Log.Warn($"Download interrupted; retrying attempt {attempt + 2}/3.");
                 await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), ct);
             }
-            catch (IOException) when (attempt < 2) { await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), ct); }
+            catch (IOException) when (attempt < 2)
+            {
+                Log.Warn($"Download transfer interrupted; retrying attempt {attempt + 2}/3.");
+                await Task.Delay(TimeSpan.FromSeconds(2 * (attempt + 1)), ct);
+            }
         }
     }
 
@@ -209,13 +237,46 @@ public static class ImageFileSystem
 
 public sealed class DockerClient(IProcessRunner runner)
 {
-    public async Task<ProcessResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken ct, string? input = null)
+    public Task<ProcessResult> ProbeAsync(IReadOnlyList<string> arguments, CancellationToken ct) =>
+        runner.RunAsync("docker", arguments, ct);
+
+    public async Task<ProcessResult> ConfigureAsync(IReadOnlyList<string> arguments, CancellationToken ct,
+        string input, string? password)
     {
         var result = await runner.RunAsync("docker", arguments, ct, standardInput: input);
         if (result.ExitCode != 0)
+        {
+            var diagnostic = SensitiveOutput.Tail(result.StandardOutput + "\n" + result.StandardError, password);
+            throw new BcDevEnvException($"Container credential configuration failed (exit {result.ExitCode})."
+                + (diagnostic.Length == 0 ? " The configuration process returned no output."
+                    : "\nConfiguration process output (password redacted):\n" + diagnostic));
+        }
+        return result;
+    }
+
+    public async Task<ProcessResult> BuildAsync(IReadOnlyList<string> arguments, CancellationToken ct)
+    {
+        var result = await runner.RunStreamingAsync("docker", arguments, ct, Log.Info);
+        if (result.ExitCode != 0)
+            throw new BcDevEnvException($"Docker build failed: {result.StandardError.Trim()}");
+        return result;
+    }
+
+    public async Task<ProcessResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken ct, string? input = null,
+        string? password = null)
+    {
+        var result = await runner.RunAsync("docker", arguments, ct, standardInput: input);
+        if (result.ExitCode != 0)
+        {
+            var stdout = input is null ? SensitiveOutput.Tail(result.StandardOutput, password, 8192) : "";
+            var stderr = input is null ? SensitiveOutput.Tail(result.StandardError, password, 8192) : "";
+            var diagnostic = (stdout.Length == 0 ? "" : "stdout:\n" + stdout)
+                + (stderr.Length == 0 ? "" : "\nstderr:\n" + stderr);
             throw new BcDevEnvException(input is null
-                ? $"Docker {arguments.FirstOrDefault()} failed: {result.StandardError.Trim()}"
-                : "Container credential configuration failed. Inspect the container service health and retry; secret-bearing process output was suppressed.");
+                ? $"Docker {arguments.FirstOrDefault()} failed (exit {result.ExitCode})."
+                    + (diagnostic.Length == 0 ? " The process returned no output." : "\nProcess output:\n" + diagnostic)
+                : $"Container credential configuration failed (exit {result.ExitCode}). Inspect the container service health and retry; secret-bearing process output was suppressed.");
+        }
         return result;
     }
 
@@ -224,5 +285,23 @@ public sealed class DockerClient(IProcessRunner runner)
         var result = await RunAsync(["info", "--format", "{{.OSType}}"], ct);
         if (!result.StandardOutput.Trim().Equals("windows", StringComparison.OrdinalIgnoreCase))
             throw new BcDevEnvException("Docker must be running Windows containers. Switch Docker to Windows containers and retry.");
+    }
+}
+
+internal static class SensitiveOutput
+{
+    public static string Tail(string text, string? password, int limit = 16384)
+    {
+        text = Redact(text, password).Trim();
+        return text.Length <= limit ? text : "[earlier process output truncated]\n" + text[^limit..];
+    }
+
+    public static string Redact(string text, string? password)
+    {
+        if (string.IsNullOrEmpty(password)) return text;
+        foreach (var secret in new[] { password, JsonSerializer.Serialize(password)[1..^1], Uri.EscapeDataString(password) }
+            .Distinct(StringComparer.Ordinal).OrderByDescending(value => value.Length))
+            text = text.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
+        return text;
     }
 }

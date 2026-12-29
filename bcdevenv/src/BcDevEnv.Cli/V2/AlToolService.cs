@@ -189,11 +189,7 @@ public sealed class AlToolService(IProcessRunner? processRunner = null, HttpClie
     internal static string Redact(string value, TargetConnection target)
     {
         foreach (var secret in new[] { target.Password, target.ClientSecret })
-            if (!string.IsNullOrEmpty(secret))
-            {
-                value = value.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
-                value = value.Replace(Uri.EscapeDataString(secret), "[REDACTED]", StringComparison.Ordinal);
-            }
+            value = SensitiveOutput.Redact(value, secret);
         if (!string.IsNullOrEmpty(target.Password))
             value = value.Replace(Convert.ToBase64String(Encoding.UTF8.GetBytes(target.Username + ":" + target.Password)),
                 "[REDACTED]", StringComparison.Ordinal);

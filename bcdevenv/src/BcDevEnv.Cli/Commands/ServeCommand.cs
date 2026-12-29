@@ -74,14 +74,27 @@ public static class ServeCommand
         var serviceName = sqlInstance.Equals("MSSQLSERVER", StringComparison.OrdinalIgnoreCase)
             ? "MSSQLSERVER"
             : $"MSSQL${sqlInstance}";
-        Log.Info($"Starting SQL service '{serviceName}'...");
-        // 'sc start' returns immediately; a non-zero code when already running is fine.
-        ProcessRunner.Run("sc", new[] { "start", serviceName });
+        EnsureServiceStarted(serviceName, optional: false);
         // Full-Text Search (BC's text-optimized indexes); absent on engine-only instances, which is fine.
         var fullTextServiceName = sqlInstance.Equals("MSSQLSERVER", StringComparison.OrdinalIgnoreCase)
             ? "MSSQLFDLauncher"
             : $"MSSQLFDLauncher${sqlInstance}";
-        ProcessRunner.Run("sc", new[] { "start", fullTextServiceName });
+        EnsureServiceStarted(fullTextServiceName, optional: true);
+    }
+
+    private static void EnsureServiceStarted(string serviceName, bool optional)
+    {
+        var runner = new BcDevEnv.Cli.V2.ProcessRunner();
+        var query = runner.RunAsync("sc", ["query", serviceName], CancellationToken.None).GetAwaiter().GetResult();
+        if (query.ExitCode == 1060 && optional) return;
+        if (query.ExitCode != 0)
+            throw new BcDevEnvException($"Cannot query service '{serviceName}': {query.StandardOutput} {query.StandardError}");
+        if (System.Text.RegularExpressions.Regex.IsMatch(query.StandardOutput, @"STATE\s*:\s*4\s"))
+            return;
+        Log.Info($"Starting service '{serviceName}'...");
+        var start = runner.RunAsync("sc", ["start", serviceName], CancellationToken.None).GetAwaiter().GetResult();
+        if (start.ExitCode is not (0 or 1056))
+            throw new BcDevEnvException($"Cannot start service '{serviceName}': {start.StandardOutput} {start.StandardError}");
         Thread.Sleep(TimeSpan.FromSeconds(5));
     }
 

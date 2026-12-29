@@ -45,6 +45,7 @@ public sealed class TestFrameworkPrerequisite : ITestFrameworkPrerequisite
     public async Task<IReadOnlyList<AppDescriptor>> EnsureAsync(TargetConnection target, CommandRequest request,
         IReadOnlyList<AppDescriptor> installed)
     {
+        request.CancellationToken.ThrowIfCancellationRequested();
         var system = installed.FirstOrDefault(a => a.Id.Equals(SystemApplicationId, StringComparison.OrdinalIgnoreCase))
             ?? throw new BcDevEnvException("Microsoft System Application is not installed. Install the target's matching base applications with 'app publish' before running tests.");
         if (installed.Any(a => a.Id.Equals(FrameworkId, StringComparison.OrdinalIgnoreCase))) return installed;

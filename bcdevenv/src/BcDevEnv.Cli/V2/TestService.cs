@@ -19,6 +19,7 @@ public sealed class TestService : ITestService
     private readonly ITestPreparation _preparation;
     private readonly ITestExecutor _executor;
     private readonly ITestFileSystem _files;
+    private readonly ContainerService _containers;
 
     public TestService() : this(new TargetResolver(), new AlToolService(), new AppService()) { }
 
@@ -30,7 +31,9 @@ public sealed class TestService : ITestService
         _tool = tool;
         _apps = apps;
         _files = files ?? new TestFileSystem();
-        _preparation = preparation ?? new TestPreparation(tool, apps, _files, processes ?? new ProcessRunner(), http);
+        var processRunner = processes ?? new ProcessRunner();
+        _containers = new ContainerService(processRunner);
+        _preparation = preparation ?? new TestPreparation(tool, apps, _files, processRunner, http);
         _executor = executor ?? new ClientSessionTestExecutor(tool, _files);
     }
 
@@ -49,6 +52,19 @@ public sealed class TestService : ITestService
         try
         {
             var target = await _targets.ResolveAsync(active);
+            if (active.Get("container") is { } container)
+            {
+                try
+                {
+                    await _containers.CompletePermissionBootstrapAsync(container, target.ServerInstance,
+                        requireModern: true, active.CancellationToken);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    throw new BcDevEnvException("Tests cannot run until the container's modern extension-based permissions are restored: " + ex.Message, ex);
+                }
+            }
             var apps = await ResolveAppsAsync(target, active);
             var unstable = await UnstableTestCatalog.LoadAsync(active.GetAll("unstable-tests"), _files, deadline.Token);
             var permissionsMock = await _preparation.EnsureAsync(target, active);

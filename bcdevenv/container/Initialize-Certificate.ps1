@@ -9,4 +9,14 @@ try {
     $acl.AddAccessRule($rule)
     Set-Acl $keyFile $acl
 } finally { $rsa.Dispose() }
+$publicCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate.RawData)
+try {
+    foreach ($name in 'Root', 'TrustedPeople') {
+        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($name, 'LocalMachine')
+        try {
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+            $store.Add($publicCertificate)
+        } finally { $store.Dispose() }
+    }
+} finally { $publicCertificate.Dispose() }
 $certificate.Thumbprint | Set-Content C:\bcdevenv\certificate-thumbprint.txt

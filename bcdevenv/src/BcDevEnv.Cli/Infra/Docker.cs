@@ -3,7 +3,7 @@ using System.Text;
 
 namespace BcDevEnv.Cli.Infra;
 
-/// <summary>Thin wrapper for launching native processes (docker, sqlservr, etc.). Not PowerShell.</summary>
+/// <summary>Launches native processes and isolated Windows PowerShell utilities; BC management stays in-process.</summary>
 public static class ProcessRunner
 {
     /// <summary>Runs a process, inheriting stdout/stderr, and returns its exit code.</summary>
@@ -18,6 +18,7 @@ public static class ProcessRunner
             WorkingDirectory = workingDirectory ?? Environment.CurrentDirectory,
         };
         foreach (var a in argList) psi.ArgumentList.Add(a);
+        NativeWindowsPowerShell.Configure(psi);
         using var p = Process.Start(psi) ?? throw new BcDevEnvException($"Failed to start '{fileName}'.");
         p.WaitForExit();
         return p.ExitCode;
@@ -36,6 +37,7 @@ public static class ProcessRunner
             RedirectStandardError = true,
         };
         foreach (var a in argList) psi.ArgumentList.Add(a);
+        NativeWindowsPowerShell.Configure(psi);
 
         var outSb = new StringBuilder();
         var errSb = new StringBuilder();
@@ -70,6 +72,7 @@ public static class ProcessRunner
         foreach (var a in argList) psi.ArgumentList.Add(a);
         if (environment != null)
             foreach (var kv in environment) psi.Environment[kv.Key] = kv.Value;
+        NativeWindowsPowerShell.Configure(psi);
 
         var outSb = new StringBuilder();
         var errSb = new StringBuilder();

@@ -150,6 +150,79 @@ public sealed class V2TestServiceTests
         Assert.Equal((1, 1), (value.Passed, value.Disabled));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ContainerInLegacyPermissionModeBlocksPreparationAndExecutionEvenWhenFailuresAreAllowed(bool allowFailures)
+    {
+        var processes = new BootstrapProcess { Reply = """{"restored":false,"modern":false}""" };
+        var fixture = new Fixture(processes);
+        var request = Request("Passed");
+        request.Values["container"] = ["example"];
+        if (allowFailures) request.Flags.Add("allow-failures");
+
+        var result = await fixture.Service.RunAsync("run", request);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.NotEmpty(Assert.IsType<TestCommandResult>(result.Value).InfrastructureErrors);
+        Assert.Equal(0, fixture.Preparation.EnsureCalls);
+        Assert.Empty(fixture.Preparation.Isolations);
+        Assert.Equal(0, fixture.Tool.Invocations);
+        Assert.Equal(1, processes.BootstrapCalls);
+        Assert.Equal(0, processes.ReadyChecks);
+    }
+
+    [Fact]
+    public async Task RestoredContainerWaitsForReadinessBeforePreparationAndExecution()
+    {
+        var processes = new BootstrapProcess { Reply = """{"restored":true,"modern":true}""" };
+        var fixture = new Fixture(processes);
+        fixture.Preparation.OnEnsure = () => Assert.Equal((1, 1), (processes.BootstrapCalls, processes.ReadyChecks));
+        fixture.Tool.OnRun = () => Assert.Equal((1, 1, 1), (processes.BootstrapCalls, processes.ReadyChecks, fixture.Preparation.EnsureCalls));
+        var request = Request("Passed");
+        request.Values["container"] = ["example"];
+
+        var result = await fixture.Service.RunAsync("run", request);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(1, fixture.Preparation.EnsureCalls);
+        Assert.Equal(new[] { "Passed" }, fixture.Tool.ExecutedMethods);
+    }
+
+    [Fact]
+    public async Task AlreadyModernContainerDoesNotRestartOrWaitAgain()
+    {
+        var processes = new BootstrapProcess();
+        var fixture = new Fixture(processes);
+        var request = Request("Passed");
+        request.Values["container"] = ["example"];
+        var result = await fixture.Service.RunAsync("run", request);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal((1, 0), (processes.BootstrapCalls, processes.ReadyChecks));
+        Assert.Equal(1, fixture.Tool.Invocations);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GenericAndCloudTargetsDoNotInvokeContainerPermissionBootstrap(bool cloud)
+    {
+        var processes = new BootstrapProcess();
+        var fixture = new Fixture(processes);
+        var request = Request("Passed");
+        if (cloud)
+        {
+            request.Values["environment"] = ["Sandbox"];
+            fixture.Targets.Target = new TargetConnection { Environment = "Sandbox", Tenant = "example.com" };
+        }
+        else request.Values["server"] = ["http://example"];
+        var result = await fixture.Service.RunAsync("run", request);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal((0, 0), (processes.BootstrapCalls, processes.ReadyChecks));
+        Assert.Equal(1, fixture.Preparation.EnsureCalls);
+        Assert.Equal(1, fixture.Tool.Invocations);
+    }
+
     [Fact]
     public void CloudCompositionAndExplicitIsolationPreserveTargetSelection()
     {
@@ -183,17 +256,19 @@ public sealed class V2TestServiceTests
         public MemoryFiles Files { get; } = new();
         public FakeTool Tool { get; }
         public FakePreparation Preparation { get; } = new();
+        public FakeTargets Targets { get; } = new();
         public TestService Service { get; }
-        public Fixture()
+        public Fixture(IProcessRunner? processes = null)
         {
             Tool = new FakeTool(Files);
-            Service = new TestService(new FakeTargets(), Tool, new FakeApps(), Preparation, files: Files);
+            Service = new TestService(Targets, Tool, new FakeApps(), Preparation, files: Files, processes: processes);
         }
     }
 
     private sealed class FakeTargets : ITargetResolver
     {
-        public Task<TargetConnection> ResolveAsync(CommandRequest request) => Task.FromResult(new TargetConnection());
+        public TargetConnection Target { get; set; } = new();
+        public Task<TargetConnection> ResolveAsync(CommandRequest request) => Task.FromResult(Target);
     }
 
     private sealed class FakeApps : IAppPublisher
@@ -206,7 +281,14 @@ public sealed class V2TestServiceTests
     private sealed class FakePreparation : ITestPreparation
     {
         public List<int> Isolations { get; } = [];
-        public Task<bool> EnsureAsync(TargetConnection target, CommandRequest request) => Task.FromResult(false);
+        public int EnsureCalls { get; private set; }
+        public Action? OnEnsure { get; set; }
+        public Task<bool> EnsureAsync(TargetConnection target, CommandRequest request)
+        {
+            EnsureCalls++;
+            OnEnsure?.Invoke();
+            return Task.FromResult(false);
+        }
         public Task EndAsync(TargetConnection target, CommandRequest request) => Task.CompletedTask;
         public Task<NavTestService.PreparedSuite> PrepareAsync(AppDescriptor app, TargetConnection target,
             CommandRequest request, int isolation, string disabledTestsJson)
@@ -216,9 +298,13 @@ public sealed class V2TestServiceTests
             var codeunit = new NavTestService.PlannedCodeunit { CodeunitId = 50151, Name = "Example Tests", Run = true, Functions = 4 };
             var template = new TestRunResult();
             var unit = new TestCodeunitResult { Name = "Example Tests", CodeunitName = "Example Tests", CodeunitId = 50151 };
+            using var catalog = JsonDocument.Parse(disabledTestsJson);
+            var disabledMethods = catalog.RootElement.EnumerateArray()
+                .Where(e => e.GetProperty("codeunitName").GetString() == "Example Tests")
+                .SelectMany(e => e.GetProperty("methods").EnumerateArray()).Select(e => e.GetString()).ToArray();
             foreach (var name in new[] { "Passed", "Disabled", "Unstable", "Failure" })
             {
-                var disabled = name == "Disabled" && disabledTestsJson.Contains("Disabled", StringComparison.Ordinal);
+                var disabled = disabledMethods.Contains("*") || disabledMethods.Contains(name, StringComparer.OrdinalIgnoreCase);
                 unit.Methods.Add(new TestMethodResult
                 {
                     Name = name, Outcome = disabled ? TestOutcome.Skipped : TestOutcome.Failed,
@@ -238,10 +324,12 @@ public sealed class V2TestServiceTests
         public bool UnauthorizedOnce { get; set; }
         public bool ExecutesDisabledUnexpectedly { get; set; }
         public int Invocations { get; private set; }
+        public Action? OnRun { get; set; }
         public Task<string> AcquireAsync(CommandRequest request) => Task.FromResult("altool.dll");
         public Task<ProcessResult> RunAsync(string command, IReadOnlyList<string> arguments, TargetConnection target, CommandRequest request)
         {
             Invocations++;
+            OnRun?.Invoke();
             Assert.Equal("runtests", command);
             Assert.DoesNotContain("--fork", arguments);
             if (InfrastructureFailure) return Task.FromResult(new ProcessResult(1, "", "connection refused"));
@@ -298,5 +386,31 @@ public sealed class V2TestServiceTests
         public Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken,
             IReadOnlyDictionary<string, string?>? environment = null, string? workingDirectory = null, string? standardInput = null) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class BootstrapProcess : IProcessRunner
+    {
+        public string Reply { get; set; } = """{"restored":false,"modern":true}""";
+        public int BootstrapCalls { get; private set; }
+        public int ReadyChecks { get; private set; }
+        public Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken,
+            IReadOnlyDictionary<string, string?>? environment = null, string? workingDirectory = null, string? standardInput = null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal("docker", executable);
+            if (arguments.Contains("--complete-permission-bootstrap"))
+            {
+                BootstrapCalls++;
+                Assert.Contains("example", arguments);
+                Assert.Contains("--require-modern-permissions", arguments);
+                Assert.Contains("--instance", arguments);
+                Assert.Contains("BC", arguments);
+                return Task.FromResult(new ProcessResult(0, Reply, ""));
+            }
+            if (arguments[0] == "inspect") return Task.FromResult(new ProcessResult(0, "true", ""));
+            Assert.Contains(@"C:\bcdevenv\Test-Ready.ps1", arguments);
+            ReadyChecks++;
+            return Task.FromResult(new ProcessResult(0, "", ""));
+        }
     }
 }

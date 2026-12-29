@@ -39,6 +39,10 @@ public sealed class CliApplicationTests
     [InlineData("container create --image bc:test --auth Password")]
     [InlineData("container create --image bc:test --publish 0:7049")]
     [InlineData("container create --image bc:test --wait-timeout 0m")]
+    [InlineData("image remove")]
+    [InlineData("image remove first second")]
+    [InlineData("container stop")]
+    [InlineData("container stop first second")]
     [InlineData("app publish app.app")]
     [InlineData("app list --container bc --server http://localhost")]
     [InlineData("app list --environment sandbox")]
@@ -106,6 +110,43 @@ public sealed class CliApplicationTests
     }
 
     [Theory]
+    [InlineData("image", "remove", "bcdevenv:ci-4e51", null)]
+    [InlineData("image", "remove", "bcdevenv:ci-4e51", "--force")]
+    [InlineData("container", "start", "bcdev-4e51", null)]
+    [InlineData("container", "stop", "bcdev-4e51", null)]
+    [InlineData("container", "info", "bcdev-4e51", null)]
+    [InlineData("container", "remove", "bcdev-4e51", null)]
+    [InlineData("container", "remove", "bcdev-4e51", "--force")]
+    [InlineData("container", "logs", "bcdev-4e51", null)]
+    [InlineData("container", "logs", "bcdev-4e51", "--follow")]
+    [InlineData("app", "publish", @"C:\apps\sample app.app", null)]
+    [InlineData("app", "publish", @"C:\apps\sample app.app", "--force")]
+    public async Task PositionalCommandsParseAndDispatchThroughTheRoot(
+        string group, string operation, string positional, string? flag)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var calls = 0;
+        var application = new CliApplication((actualGroup, actualOperation, request) =>
+        {
+            calls++;
+            Assert.Equal(group, actualGroup);
+            Assert.Equal(operation, actualOperation);
+            Assert.Equal([positional], request.Paths);
+            Assert.Equal(flag == "--force", request.Flag("force"));
+            Assert.Equal(flag == "--follow", request.Flag("follow"));
+            return Task.FromResult(new CommandResult(new { name = positional }));
+        }, output, error);
+        var arguments = new List<string> { group, operation, positional };
+        if (flag is not null) arguments.Add(flag);
+        if (group == "app") arguments.AddRange(["--container", "bcdev-4e51"]);
+
+        Assert.Equal(0, await application.InvokeAsync(arguments.ToArray()));
+        Assert.Equal(1, calls);
+        Assert.Empty(error.ToString());
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(3)]
     public async Task ServiceExitCodesAreNotRemapped(int exitCode)
@@ -144,5 +185,17 @@ public sealed class CliApplicationTests
         using var error = new StringWriter();
         var application = new CliApplication((_, _, _) => throw new InvalidOperationException("Executed invalid usage."), output, error);
         Assert.Equal(2, await application.InvokeAsync(["test", "run", "--container", "bc", "--timeout", ""]));
+    }
+
+    [Fact]
+    public async Task TextResultIsASummaryRatherThanJson()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var application = new CliApplication((_, _, _) => Task.FromResult(new CommandResult(
+            new { results = "results.xml", total = 2, passed = 1, failed = 0, tolerated = 1, skipped = 1 })), output, error);
+        Assert.Equal(0, await application.InvokeAsync(["test", "run", "--container", "bc"]));
+        Assert.Contains("Tests: 2; passed: 1; failed: 0; tolerated: 1; skipped: 1.", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Results: results.xml", output.ToString(), StringComparison.Ordinal);
     }
 }

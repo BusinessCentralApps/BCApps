@@ -153,21 +153,32 @@ public sealed class CliApplication
         var command = new Command(operation, description);
         group.Subcommands.Add(command);
         foreach (var option in options) command.Options.Add(option);
+        Argument<string>? singlePath = null;
         Argument<string[]>? paths = null;
         if (argumentName is not null)
         {
-            paths = new Argument<string[]>(argumentName)
+            if (maximum == 1)
             {
-                Arity = maximum == int.MaxValue ? ArgumentArity.OneOrMore : new ArgumentArity(minimum, maximum),
-            };
-            command.Arguments.Add(paths);
+                singlePath = new Argument<string>(argumentName) { Arity = new ArgumentArity(minimum, maximum) };
+                command.Arguments.Add(singlePath);
+            }
+            else
+            {
+                paths = new Argument<string[]>(argumentName)
+                {
+                    Arity = maximum == int.MaxValue ? ArgumentArity.OneOrMore : new ArgumentArity(minimum, maximum),
+                };
+                command.Arguments.Add(paths);
+            }
         }
         command.SetAction(async (ParseResult parsed, CancellationToken cancellationToken) =>
         {
             var request = new CommandRequest
             {
                 CancellationToken = cancellationToken,
-                Paths = paths is null ? [] : parsed.GetValue(paths) ?? [],
+                Paths = singlePath is not null && parsed.GetValue(singlePath) is { } path
+                    ? [path]
+                    : paths is null ? [] : parsed.GetValue(paths) ?? [],
             };
             foreach (var option in options)
             {
@@ -273,8 +284,34 @@ public sealed class CliApplication
     private static string TextResult(object value)
     {
         if (value is string text) return text;
-        return JsonSerializer.Serialize(value, JsonDefaults.Options);
+        var result = JsonSerializer.SerializeToElement(value, JsonDefaults.Options);
+        if (result.ValueKind == JsonValueKind.Array)
+            return string.Join(Environment.NewLine, result.EnumerateArray().Select(SummaryRow));
+        if (result.ValueKind != JsonValueKind.Object) return result.ToString();
+        if (result.TryGetProperty("results", out var results) && result.TryGetProperty("total", out var total))
+            return $"Tests: {total}; passed: {Field(result, "passed")}; failed: {Field(result, "failed")}; " +
+                   $"tolerated: {Field(result, "tolerated")}; skipped: {Field(result, "skipped")}.{Environment.NewLine}Results: {results}";
+        if (result.TryGetProperty("image", out var image))
+        {
+            if (result.TryGetProperty("name", out var name))
+                return $"Container: {name}; image: {image}; authentication: {Field(result, "authentication")}.{Environment.NewLine}" +
+                       $"Development endpoint: {Field(result, "devEndpointUrl")}";
+            return $"Image: {image}; BC: {Field(result, "version")}; country: {Field(result, "country")}; " +
+                   $"apps: {(result.TryGetProperty("apps", out var imageApps) ? imageApps.GetArrayLength() : 0)}.";
+        }
+        if (result.TryGetProperty("apps", out var apps) && apps.ValueKind == JsonValueKind.Array)
+            return string.Join(Environment.NewLine, apps.EnumerateArray().Select(SummaryRow));
+        return string.Join(Environment.NewLine, result.EnumerateObject().Select(property => $"{property.Name}: {property.Value}"));
     }
+
+    private static string Field(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var field) ? field.ToString() : "-";
+
+    private static string SummaryRow(JsonElement value) => value.ValueKind == JsonValueKind.Object
+        ? string.Join("  ", value.EnumerateObject()
+            .Where(property => property.Value.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object))
+            .Select(property => $"{property.Name}: {property.Value}"))
+        : value.ToString();
 
     private static Command Group(RootCommand root, string name, string description)
     {

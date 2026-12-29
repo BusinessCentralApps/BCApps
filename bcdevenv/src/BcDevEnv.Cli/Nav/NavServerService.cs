@@ -412,7 +412,7 @@ public sealed class NavServerService
             ["ServerInstance"] = instance,
             ["WindowsAccount"] = windowsAccount,
         });
-        _rs.Invoke("New-NAVServerUserPermissionSet", new Dictionary<string, object?>
+        new SuperPermissionBootstrap(_rs.Invoke).Grant(instance, new Dictionary<string, object?>
         {
             ["ServerInstance"] = instance,
             ["WindowsAccount"] = windowsAccount,
@@ -434,7 +434,7 @@ public sealed class NavServerService
             ["UserName"] = userName,
             ["Password"] = password,
         });
-        _rs.Invoke("New-NAVServerUserPermissionSet", new Dictionary<string, object?>
+        new SuperPermissionBootstrap(_rs.Invoke).Grant(instance, new Dictionary<string, object?>
         {
             ["ServerInstance"] = instance,
             ["UserName"] = userName,
@@ -474,7 +474,7 @@ public sealed class NavServerService
         if (!permissions.Any(permission => permission.Properties["PermissionSetId"]?.Value?.ToString() == "SUPER"))
         {
             parameters["PermissionSetId"] = "SUPER";
-            _rs.Invoke("New-NAVServerUserPermissionSet", parameters);
+            new SuperPermissionBootstrap(_rs.Invoke).Grant(instance, parameters);
         }
     }
 

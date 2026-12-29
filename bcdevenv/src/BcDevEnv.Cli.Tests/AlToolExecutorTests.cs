@@ -971,6 +971,33 @@ public class AlToolExecutorTests
     private static string ReadRunnerSource(string relativePath) =>
         File.ReadAllText(Path.Combine(BcDevEnvSourceRoot(), relativePath.Replace('\\', Path.DirectorySeparatorChar))).ReplaceLineEndings("\r\n");
 
+    [Fact]
+    public void New_company_initialization_skips_absent_base_application_only_for_nonmandatory_test_types()
+    {
+        var source = ReadRunnerSource(@"testrunner\src\BcDevEnvTestRunner.Codeunit.al");
+        var body = AlProcedure(source, @"procedure InitializeTestData\(testType: Text; created: Text\): Text");
+        Assert.Matches(@"if created = 'true' then begin\s+" +
+            @"if TestStateReset\.IsPresent\(2\) then begin\s+Codeunit\.Run\(2\);\s+Commit\(\);\s+" +
+            @"end else begin\s+if TestTypeValue in \[2, 3\] then\s+Error\('[^']*codeunit 2[^']*'\);\s+" +
+            @"CompanyInitializationSkipped := true;\s+end;\s+end;", body);
+        Assert.Matches(@"if CompanyInitializationSkipped then\s+exit\('initialized; Company initialization skipped:[^']*codeunit 2[^']*'\);", body);
+        Assert.DoesNotContain("RunIfPresent", body);
+    }
+
+    [Fact]
+    public void Explicit_demo_preparation_still_requires_its_objects_and_preserves_demo_calls()
+    {
+        var body = AlProcedure(ReadRunnerSource(@"testrunner\src\BcDevEnvTestRunner.Codeunit.al"),
+            @"procedure InitializeTestData\(testType: Text; created: Text\): Text");
+        Assert.Matches(@"if TestTypeValue in \[2, 3\] then begin\s+" +
+            @"if not TestStateReset\.IsPresent\(5691\) then\s+Error\('[^']*codeunit 5691[^']*'\);\s+" +
+            @"OnInitializeDemoData\(TestTypeValue, Handled\);\s+if not Handled then\s+Error\('[^']*Contoso Coffee Demo Dataset[^']*'\);\s+" +
+            @"Codeunit\.Run\(5691\);\s+Commit\(\);\s+end;", body);
+        var optional = ReadRunnerSource(@"testrunner-optional\ContosoTestData\BcDevEnvDemoDataSetup.Codeunit.al");
+        Assert.Matches(@"if TestTypeValue = 2 then\s+ContosoDemoTool\.CreateSetupDemoData\(\)\s+" +
+            @"else begin\s+ContosoDemoTool\.CreateAllDemoData\(\);\s+WarehouseModule\.DeleteWarehouseEmployee\(\);\s+end;", optional);
+    }
+
     // The body of the subscriber (in a part) to the "BcDevEnv Test State Reset" event.
     private static string SubscriberBody(string source, string eventName) =>
         AlProcedure(source, @"\[EventSubscriber\(ObjectType::Codeunit, Codeunit::""BcDevEnv Test State Reset"", " + eventName + @", '', false, false\)\]\r\n    local procedure \w+\([^)]*\)");

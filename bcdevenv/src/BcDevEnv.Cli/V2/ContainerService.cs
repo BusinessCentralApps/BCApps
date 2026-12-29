@@ -117,7 +117,9 @@ public sealed class ContainerService : IContainerService
             var readyDeadline = DateTimeOffset.UtcNow + timeout;
             // This first check includes SQL and the management endpoint, but the web/dev endpoints
             // are checked only after the SUPER credential has been configured.
+            Log.Info($"Waiting for container '{name}' SQL and BC services...");
             await WaitReadyAsync(name, timeout, ct, servicesOnly: true);
+            await CapturePreConfigurationWebDiagnosticAsync(name, password, readyDeadline - DateTimeOffset.UtcNow, ct);
             string? licensePath = null;
             if (request.Get("license") is { } source)
             {
@@ -126,16 +128,22 @@ public sealed class ContainerService : IContainerService
                 await docker.RunAsync(["cp", license, $"{name}:{licensePath}"], ct);
             }
             var input = JsonSerializer.Serialize(new { username, password, license = licensePath, authentication }, JsonDefaults.Options);
-            await docker.RunAsync(["exec", "--interactive", name, @"C:\Program Files\dotnet\dotnet.exe", @"C:\bcdevenv\cli\bcdevenv.dll",
-                "provision", "--configure", "--password-stdin"], ct, input);
+            Log.Info($"Configuring container '{name}' {authentication} authentication and SUPER access...");
+            await docker.ConfigureAsync(["exec", "--interactive", name, @"C:\Program Files\dotnet\dotnet.exe", @"C:\bcdevenv\cli\bcdevenv.dll",
+                "provision", "--configure", "--password-stdin"], ct, input, password);
             var remaining = readyDeadline - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero)
                 throw new BcDevEnvException($"Container '{name}' exceeded --wait-timeout during credential configuration.");
-            await WaitReadyAsync(name, remaining, ct);
-            return new(await ResolveConnectionAsync(name, ct));
+            Log.Info($"Waiting for container '{name}' SQL/BC/web/developer endpoint readiness...");
+            await WaitReadyAsync(name, remaining, ct, password: password);
+            var readyConnection = await ResolveConnectionAsync(name, ct);
+            Log.Success($"Container '{name}' is ready; {authentication} authentication and SUPER access configured.");
+            return new(readyConnection);
         }
         catch (Exception ex) when (created || File.Exists(cidFile))
         {
+            var diagnostics = await CaptureFailureDiagnosticsAsync(name, password);
+            var message = SensitiveOutput.Redact(ex.Message, password) + diagnostics;
             try
             {
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -144,15 +152,34 @@ public sealed class ContainerService : IContainerService
             }
             catch
             {
-                if (ex is OperationCanceledException) throw new OperationCanceledException($"Cancelled; partial container '{name}' remains. Remove it with container remove {name} --force.", ex, ct);
-                throw new BcDevEnvException($"Container creation failed; partial container '{name}' remains. Remove it with container remove {name} --force.");
+                message += $"\nPartial container '{name}' remains. Remove it with container remove {name} --force.";
+                if (ex is OperationCanceledException) throw new OperationCanceledException(message, ct);
+                throw new BcDevEnvException(message);
             }
-            throw;
+            if (ex is OperationCanceledException) throw new OperationCanceledException(message, ct);
+            if (ex is UsageException) throw new UsageException(message);
+            throw new BcDevEnvException(message);
         }
         finally
         {
             if (Directory.Exists(licenseDir)) Directory.Delete(licenseDir, true);
             if (File.Exists(cidFile)) File.Delete(cidFile);
+        }
+    }
+
+    private async Task<string> CaptureFailureDiagnosticsAsync(string name, string? password)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var result = await docker.RunAsync(["logs", "--tail", "100", name], timeout.Token);
+            var text = SensitiveOutput.Tail(result.StandardOutput + result.StandardError, password);
+            return text.Length == 0 ? "\nContainer startup log tail was empty."
+                : "\nContainer startup log tail (captured before cleanup):\n" + text;
+        }
+        catch
+        {
+            return "\nContainer startup log tail could not be captured within 10 seconds.";
         }
     }
 
@@ -204,10 +231,64 @@ public sealed class ContainerService : IContainerService
         return connection;
     }
 
-    private async Task WaitReadyAsync(string name, TimeSpan timeout, CancellationToken ct, bool servicesOnly = false)
+    public Task WaitForReadyAsync(string name, TimeSpan timeout, CancellationToken ct) => WaitReadyAsync(name, timeout, ct);
+
+    private async Task CapturePreConfigurationWebDiagnosticAsync(string name, string? password, TimeSpan remaining, CancellationToken ct)
+    {
+        if (remaining <= TimeSpan.Zero) return;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(remaining < TimeSpan.FromSeconds(15) ? remaining : TimeSpan.FromSeconds(15));
+        try
+        {
+            var probe = await docker.ProbeAsync(["exec", name, "powershell.exe", "-NoProfile", "-ExecutionPolicy",
+                "Bypass", "-File", @"C:\bcdevenv\Test-Ready.ps1", "-WebOnly"], deadline.Token);
+            var diagnostic = SensitiveOutput.Tail(probe.StandardOutput + "\n" + probe.StandardError, password, 8192);
+            log($"Container '{name}' web diagnostic before credential configuration (exit {probe.ExitCode}):\n{diagnostic}");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log($"Container '{name}' one-shot pre-configuration web diagnostic did not complete: "
+                + SensitiveOutput.Tail(ex.Message, password, 1024));
+        }
+    }
+
+    public async Task CompletePermissionBootstrapAsync(string containerName, string serverInstance,
+        bool requireModern, CancellationToken ct)
+    {
+        var arguments = new List<string>
+        {
+            "exec", containerName, @"C:\Program Files\dotnet\dotnet.exe", @"C:\bcdevenv\cli\bcdevenv.dll",
+            "provision", "--complete-permission-bootstrap", "--instance", serverInstance,
+        };
+        if (requireModern) arguments.Add("--require-modern-permissions");
+        var process = await docker.RunAsync(arguments, ct);
+        bool restored;
+        bool modern;
+        try
+        {
+            using var json = JsonDocument.Parse(process.StandardOutput);
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2
+                || !root.TryGetProperty("restored", out var restore) || restore.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                || !root.TryGetProperty("modern", out var mode) || mode.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new JsonException();
+            restored = restore.GetBoolean();
+            modern = mode.GetBoolean();
+        }
+        catch (JsonException)
+        {
+            throw new BcDevEnvException("Container permission bootstrap returned invalid JSON; expected exactly restored and modern booleans.");
+        }
+        if (requireModern && !modern)
+            throw new BcDevEnvException("Modern AL permissions are required before running container tests.");
+        if (restored) await WaitReadyAsync(containerName, TimeSpan.FromMinutes(15), ct);
+    }
+
+    private async Task WaitReadyAsync(string name, TimeSpan timeout, CancellationToken ct, bool servicesOnly = false, string? password = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
+        string? lastProbe = null;
         try
         {
             while (true)
@@ -221,15 +302,25 @@ public sealed class ContainerService : IContainerService
                     var args = new List<string> { "exec", name, "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                         "-File", @"C:\bcdevenv\Test-Ready.ps1" };
                     if (servicesOnly) args.Add("-ServicesOnly");
-                    await docker.RunAsync(args, deadline.Token);
-                    return;
+                    var probe = await docker.ProbeAsync(args, deadline.Token);
+                    if (probe.ExitCode == 0) return;
+                    var diagnostic = SensitiveOutput.Tail(probe.StandardOutput + "\n" + probe.StandardError, password, 8192);
+                    if (diagnostic.Length == 0) diagnostic = $"Readiness probe exited {probe.ExitCode} without output.";
+                    if (diagnostic != lastProbe) Log.Info($"Container '{name}' health probe:\n{diagnostic}");
+                    lastProbe = diagnostic;
+                    await delay(TimeSpan.FromSeconds(5), deadline.Token);
                 }
-                catch (BcDevEnvException) { await delay(TimeSpan.FromSeconds(5), deadline.Token); }
+                catch (BcDevEnvException ex)
+                {
+                    lastProbe = SensitiveOutput.Tail(ex.Message, password, 4096);
+                    await delay(TimeSpan.FromSeconds(5), deadline.Token);
+                }
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new BcDevEnvException($"Container '{name}' did not become SQL/BC/web/developer-endpoint ready within {timeout}. Inspect container logs {name}.");
+            throw new BcDevEnvException($"Container '{name}' did not become SQL/BC/web/developer-endpoint ready within {timeout}. Inspect container logs {name}."
+                + "\nLast readiness probe:\n" + (lastProbe ?? "No probe returned component diagnostics."));
         }
     }
 }

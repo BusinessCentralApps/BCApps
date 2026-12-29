@@ -64,21 +64,33 @@ codeunit 50100 "BcDevEnv Test Runner"
 
     procedure InitializeTestData(testType: Text; created: Text): Text
     var
+        TestStateReset: Codeunit "BcDevEnv Test State Reset";
         TestTypeValue: Integer;
         Handled: Boolean;
+        CompanyInitializationSkipped: Boolean;
     begin
-        if created = 'true' then begin
-            Codeunit.Run(2);
-            Commit();
-        end;
         TestTypeValue := ParseInteger(testType, 'testType');
+        if created = 'true' then begin
+            if TestStateReset.IsPresent(2) then begin
+                Codeunit.Run(2);
+                Commit();
+            end else begin
+                if TestTypeValue in [2, 3] then
+                    Error('IntegrationTest and Uncategorized preparation requires company initialization codeunit 2. Install the matching Base Application first.');
+                CompanyInitializationSkipped := true;
+            end;
+        end;
         if TestTypeValue in [2, 3] then begin
+            if not TestStateReset.IsPresent(5691) then
+                Error('IntegrationTest and Uncategorized preparation requires codeunit 5691. Install the matching application prerequisites first.');
             OnInitializeDemoData(TestTypeValue, Handled);
             if not Handled then
                 Error('IntegrationTest and Uncategorized preparation requires Contoso Coffee Demo Dataset. Publish that app first.');
             Codeunit.Run(5691);
             Commit();
         end;
+        if CompanyInitializationSkipped then
+            exit('initialized; Company initialization skipped: codeunit 2 is not installed (Base Application is absent).');
         exit('initialized');
     end;
 
