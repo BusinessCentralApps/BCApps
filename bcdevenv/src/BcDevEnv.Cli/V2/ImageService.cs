@@ -123,6 +123,7 @@ public sealed class ImageService : IImageService
 
             var license = request.Get("license") ??
                 Directory.EnumerateFiles(artifact.Application, "*", SearchOption.AllDirectories)
+                    .Concat(Directory.EnumerateFiles(artifact.Platform, "*", SearchOption.AllDirectories))
                     .FirstOrDefault(p => Path.GetFileName(p).Equals("Cronus.bclicense", StringComparison.OrdinalIgnoreCase)
                         || Path.GetFileName(p).Equals("Cronus.flf", StringComparison.OrdinalIgnoreCase));
             string? licenseLeaf = null;

@@ -57,7 +57,7 @@ bcdevenv image remove bc:apps
 An insider **platform** build does not necessarily have a matching application
 artifact. `--apps` requires the specified version/country's application packages;
 the CLI does not substitute another version. A license path/HTTPS URL is
-optional; when available the application artifact's CRONUS license is used.
+optional; when available the application or platform artifact's CRONUS license is used.
 An empty unlicensed database can be built, but BC may reject subsequent app
 publication/test execution until a suitable license is imported.
 
@@ -82,6 +82,11 @@ Run `bcdevenv <group> <command> --help` for every option and default.
 Additional image provisioning options preserve CI use cases: repeatable
 `--app-file` for custom packages, `--company`, `--evaluation-company`,
 `--company-codeunit id[:method]` and `--server-setting key=value`.
+Explicit artifact URLs may select `/platform` or a country application artifact.
+The other artifact is resolved at the same four-component artifact version and
+requested country. Numeric `manifest.platform` is the server build, not the URL
+version: public `29.2.59433.60533` uses server build `29.0.60488.0`. Both manifest
+artifact versions and application country must match; mismatches fail explicitly.
 Private `provision`, `serve` and `set-password` entrypoints are image internals,
 not public CLI commands.
 

@@ -367,7 +367,7 @@ public sealed class ImageContainerServiceTests
         files.Write(@"platform\WebClient\Microsoft.Dynamics.Nav.Client.Web.dll", "");
         files.Write(@"platform\t2embed.dll", "");
         var application = files.Directory("application");
-        files.Write(@"application\Cronus.bclicense", "license");
+        files.Write(@"platform\Cronus.bclicense", "license");
         files.Write(@"container\Dockerfile", "FROM test");
         files.Write(@"src\BcDevEnv.Cli\BcDevEnv.Cli.csproj", "");
         BuildManifest? observed = null;
@@ -671,6 +671,118 @@ public sealed class ImageContainerServiceTests
         Assert.All(handler.Urls, url => Assert.Contains("30.0.59099.0", url));
     }
 
+    [Theory]
+    [InlineData("platform")]
+    [InlineData("w1")]
+    public async Task Public_BC29_artifacts_use_artifact_version_not_numeric_platform_build(string suppliedLeaf)
+    {
+        using var files = new Scratch();
+        const string root = "https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/sandbox/29.2.59433.60533/";
+        const string platform = "{\"country\":\"W1\",\"version\":\"29.2.59433.60533\",\"platform\":\"29.0.60488.0\"}";
+        const string application = "{\"country\":\"W1\",\"database\":\"BusinessCentral-W1.bak\",\"version\":\"29.2.59433.60533\",\"platform\":\"29.0.60488.0\"}";
+        var handler = new ArtifactMapHandler(new Dictionary<string, string>
+        {
+            [root + "platform"] = platform,
+            [root + "w1"] = application,
+        });
+        var request = new CommandRequest();
+        request.Values["artifact-url"] = [root + suppliedLeaf];
+        request.Values["version"] = ["29.2.59433.60533"];
+        request.Values["apps"] = ["System Application"];
+
+        var artifact = await new ArtifactService(new HttpClient(handler), files.Directory("cache")).AcquireAsync(request);
+
+        Assert.Equal("29.2.59433.60533", artifact.Version);
+        Assert.Equal("w1", artifact.Country);
+        Assert.NotEqual(artifact.Platform, artifact.Application);
+        Assert.True(File.Exists(Path.Combine(artifact.Platform, "ServiceTier", "platform-marker")));
+        Assert.True(File.Exists(Path.Combine(artifact.Application, "Applications", "application-marker")));
+        Assert.Equal(new[] { root + suppliedLeaf, root + (suppliedLeaf == "platform" ? "w1" : "platform") }, handler.Urls);
+        Assert.DoesNotContain(handler.Urls, url => url.Contains("29.0.60488.0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Explicit_platform_country_is_neutral_and_resolves_the_requested_localized_application()
+    {
+        using var files = new Scratch();
+        const string root = "https://artifacts.example/sandbox/29.2.59433.60533/";
+        var handler = new ArtifactMapHandler(new Dictionary<string, string>
+        {
+            [root + "platform"] = "{\"country\":\"W1\",\"version\":\"29.2.59433.60533\"}",
+            [root + "us"] = "{\"country\":\"US\",\"version\":\"29.2.59433.60533\"}",
+        });
+        var request = new CommandRequest();
+        request.Values["artifact-url"] = [root + "platform"];
+        request.Values["country"] = ["us"];
+        request.Values["apps"] = ["all"];
+
+        var artifact = await new ArtifactService(new HttpClient(handler), files.Directory("cache")).AcquireAsync(request);
+
+        Assert.Equal("us", artifact.Country);
+        Assert.Equal(new[] { root + "platform", root + "us" }, handler.Urls);
+    }
+
+    [Theory]
+    [InlineData("version", "{\"country\":\"W1\",\"version\":\"29.1.59433.60533\",\"platform\":\"29.0.60488.0\"}")]
+    [InlineData("country", "{\"country\":\"US\",\"version\":\"29.2.59433.60533\",\"platform\":\"29.0.60488.0\"}")]
+    [InlineData("platform build", "{\"country\":\"W1\",\"version\":\"29.2.59433.60533\",\"platform\":\"29.0.60000.0\"}")]
+    public async Task Explicit_platform_rejects_mismatched_application_artifact(string mismatch, string application)
+    {
+        using var files = new Scratch();
+        const string root = "https://artifacts.example/sandbox/29.2.59433.60533/";
+        var handler = new ArtifactMapHandler(new Dictionary<string, string>
+        {
+            [root + "platform"] = "{\"country\":\"W1\",\"version\":\"29.2.59433.60533\",\"platform\":\"29.0.60488.0\"}",
+            [root + "w1"] = application,
+        });
+        var request = new CommandRequest();
+        request.Values["artifact-url"] = [root + "platform"];
+        request.Values["apps"] = ["all"];
+
+        var error = await Assert.ThrowsAsync<BcDevEnvException>(() =>
+            new ArtifactService(new HttpClient(handler), files.Directory("cache")).AcquireAsync(request));
+
+        Assert.Contains(mismatch, error.Message);
+        Assert.Contains("does not match", error.Message);
+        Assert.Equal(new[] { root + "platform", root + "w1" }, handler.Urls);
+    }
+
+    [Fact]
+    public async Task Application_manifest_can_reference_an_explicit_matching_platform_URL()
+    {
+        using var files = new Scratch();
+        const string applicationUrl = "https://artifacts.example/custom/application.zip";
+        const string platformUrl = "https://artifacts.example/custom/platform.zip";
+        var handler = new ArtifactMapHandler(new Dictionary<string, string>
+        {
+            [applicationUrl] = "{\"country\":\"W1\",\"version\":\"29.2.59433.60533\",\"platform\":\"" + platformUrl + "\"}",
+            [platformUrl] = "{\"country\":\"W1\",\"version\":\"29.2.59433.60533\"}",
+        });
+        var request = new CommandRequest();
+        request.Values["artifact-url"] = [applicationUrl];
+        request.Values["apps"] = ["all"];
+
+        var artifact = await new ArtifactService(new HttpClient(handler), files.Directory("cache")).AcquireAsync(request);
+
+        Assert.Equal("29.2.59433.60533", artifact.Version);
+        Assert.Equal(new[] { applicationUrl, platformUrl }, handler.Urls);
+    }
+
+    [Fact]
+    public async Task Explicit_platform_without_application_keeps_empty_builds_but_rejects_requested_apps()
+    {
+        using var files = new Scratch();
+        var handler = new ArtifactHandler();
+        var service = new ArtifactService(new HttpClient(handler), files.Directory("cache"));
+        var request = new CommandRequest();
+        request.Values["artifact-url"] = ["https://artifacts.example/platform/30.0.59099.0/platform"];
+        var artifact = await service.AcquireAsync(request);
+        Assert.Empty(Directory.EnumerateFiles(artifact.Application));
+        request.Values["apps"] = ["all"];
+        var error = await Assert.ThrowsAsync<BcDevEnvException>(() => service.AcquireAsync(request));
+        Assert.Contains("must match the platform version", error.Message);
+    }
+
     [Fact]
     public async Task Cancellation_during_create_cleans_only_owned_container_ID()
     {
@@ -724,6 +836,27 @@ public sealed class ImageContainerServiceTests
             && names.Contains(function.Name, StringComparer.OrdinalIgnoreCase), false);
         Assert.Equal(names.Length, functions.Count());
         return string.Join(Environment.NewLine, functions.Select(function => function.Extent.Text));
+    }
+
+    private sealed class ArtifactMapHandler(IReadOnlyDictionary<string, string> manifests) : HttpMessageHandler
+    {
+        public List<string> Urls { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri!.AbsoluteUri;
+            Urls.Add(url);
+            if (!manifests.TryGetValue(url, out var manifest))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            using var stream = new MemoryStream();
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
+            {
+                using (var writer = new StreamWriter(zip.CreateEntry("manifest.json").Open())) writer.Write(manifest);
+                var platform = request.RequestUri.AbsolutePath.EndsWith("/platform", StringComparison.Ordinal);
+                using var marker = new StreamWriter(zip.CreateEntry(platform ? "ServiceTier/platform-marker" : "Applications/application-marker").Open());
+                marker.Write("content");
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(stream.ToArray()) });
+        }
     }
 
     private sealed class ArtifactHandler : HttpMessageHandler

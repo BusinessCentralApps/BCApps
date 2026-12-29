@@ -63,31 +63,118 @@ public sealed class ArtifactService : IArtifactService
             }
             return new(platformFolder, applicationFolder, version!, country);
         }
-        var url = explicitUrl ?? $"https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/{type}/{version}/{country}";
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https")
+        if (!Uri.TryCreate(explicitUrl, UriKind.Absolute, out var uri) || uri.Scheme != "https")
             throw new UsageException("--artifact-url must be an absolute HTTPS URL.");
-        var application = await ExtractAsync(uri, request.CancellationToken);
-        Log.Info("Reading the application artifact manifest to resolve its matching platform...");
-        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(application, "manifest.json"), request.CancellationToken));
-        var root = manifest.RootElement;
-        version = Text(root, "version") ?? version ?? throw new BcDevEnvException("The application artifact manifest has no version.");
-        country = (Text(root, "country") ?? country).ToLowerInvariant();
-        var platformVersion = Text(root, "platform") ?? version;
-        Uri platformUri;
-        if (Uri.TryCreate(platformVersion, UriKind.Absolute, out var absolute) && absolute.Scheme == "https")
-            platformUri = absolute;
+        var downloaded = await ExtractAsync(uri, request.CancellationToken);
+        var metadata = await ReadMetadataAsync(downloaded, request.CancellationToken);
+        version ??= ArtifactVersion(uri) ?? metadata.Version;
+        RequireVersion(metadata, version, "Supplied");
+        var urlVersion = ArtifactVersion(uri);
+        if (urlVersion is not null && !urlVersion.Equals(version, StringComparison.OrdinalIgnoreCase))
+            throw new BcDevEnvException($"The artifact URL version '{urlVersion}' does not match requested artifact version '{version}'.");
+
+        var leaf = uri.AbsolutePath.TrimEnd('/').Split('/')[^1];
+        var isPlatform = leaf.Equals("platform", StringComparison.OrdinalIgnoreCase)
+            || Directory.Exists(Path.Combine(downloaded, "ServiceTier"));
+        string platform;
+        string application;
+        if (isPlatform)
+        {
+            platform = downloaded;
+            Log.Info($"Acquiring the matching application artifact {version}/{country}...");
+            try
+            {
+                application = await ExtractAsync(SiblingArtifact(uri, version, country), request.CancellationToken);
+                var app = await ReadMetadataAsync(application, request.CancellationToken);
+                RequireVersion(app, version, "Application");
+                RequireCountry(app.Country ?? country, country);
+                RequirePlatformBuild(metadata, app);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                if (!request.GetOr("apps", "none").Equals("none", StringComparison.OrdinalIgnoreCase))
+                    throw new BcDevEnvException($"No application artifact exists for {version}/{country}. Microsoft apps must match the platform version; supply an exact matching application artifact.");
+                application = Path.Combine(cache, $"{version}-{country}-no-application");
+                Directory.CreateDirectory(application);
+                Log.Warn($"No application artifact exists for {version}/{country}; continuing with the requested platform-only image.");
+            }
+        }
         else
         {
-            var builder = new UriBuilder(uri);
-            var segments = builder.Path.TrimEnd('/').Split('/');
-            if (segments.Length < 4) throw new UsageException("Artifact URL must identify a type, version and country.");
-            segments[^2] = platformVersion;
-            segments[^1] = "platform";
-            builder.Path = string.Join('/', segments);
-            platformUri = builder.Uri;
+            application = downloaded;
+            var uriCountry = leaf.Length is 2 or 3 && leaf.All(char.IsLetter) ? leaf : null;
+            country = (request.Get("country") ?? metadata.Country ?? uriCountry ?? country).ToLowerInvariant();
+            RequireCountry(metadata.Country ?? country, country);
+            if (leaf.Length is 2 or 3 && leaf.All(char.IsLetter)) RequireCountry(leaf, country);
+            Nav.NavServerService.ApplicationFamilyFor(country);
+            // Numeric manifest.platform is the server build, not an artifact URL version.
+            // Public BC29, for example, has artifact version 29.2 and platform build 29.0.
+            Uri platformUri;
+            if (Uri.TryCreate(metadata.Platform, UriKind.Absolute, out var reference))
+            {
+                if (reference.Scheme != "https") throw new UsageException("The platform artifact reference must use HTTPS.");
+                var referenceVersion = ArtifactVersion(reference);
+                if (referenceVersion is not null && !referenceVersion.Equals(version, StringComparison.OrdinalIgnoreCase))
+                    throw new BcDevEnvException($"The platform artifact URL version '{referenceVersion}' does not match requested artifact version '{version}'.");
+                platformUri = reference;
+            }
+            else platformUri = SiblingArtifact(uri, version, "platform");
+            Log.Info($"Acquiring the matching platform artifact {version}...");
+            platform = await ExtractAsync(platformUri, request.CancellationToken);
+            var matchingPlatform = await ReadMetadataAsync(platform, request.CancellationToken);
+            RequireVersion(matchingPlatform, version, "Platform");
+            RequirePlatformBuild(matchingPlatform, metadata);
         }
-        var platform = await ExtractAsync(platformUri, request.CancellationToken);
         return new(platform, application, version, country);
+    }
+
+    private sealed record ArtifactMetadata(string Version, string? Country, string? Platform);
+
+    private static async Task<ArtifactMetadata> ReadMetadataAsync(string directory, CancellationToken ct)
+    {
+        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "manifest.json"), ct));
+        var version = Text(manifest.RootElement, "version");
+        if (!Version.TryParse(version, out var parsed) || parsed.Revision < 0)
+            throw new BcDevEnvException("Artifact manifest must contain a four-component version.");
+        return new(version!, Text(manifest.RootElement, "country"), Text(manifest.RootElement, "platform"));
+    }
+
+    private static string? ArtifactVersion(Uri uri)
+    {
+        var segments = uri.AbsolutePath.TrimEnd('/').Split('/');
+        return segments.Length >= 3 && Version.TryParse(segments[^2], out var version) && version.Revision >= 0
+            ? segments[^2] : null;
+    }
+
+    private static Uri SiblingArtifact(Uri uri, string version, string leaf)
+    {
+        var builder = new UriBuilder(uri);
+        var segments = builder.Path.TrimEnd('/').Split('/');
+        if (segments.Length < 4 || ArtifactVersion(uri) is null)
+            throw new UsageException("Artifact URL must identify a type, four-component artifact version and platform/country.");
+        segments[^2] = version;
+        segments[^1] = leaf;
+        builder.Path = string.Join('/', segments);
+        return builder.Uri;
+    }
+
+    private static void RequireVersion(ArtifactMetadata metadata, string expected, string kind)
+    {
+        if (!metadata.Version.Equals(expected, StringComparison.OrdinalIgnoreCase))
+            throw new BcDevEnvException($"The {kind} artifact version '{metadata.Version}' does not match requested artifact version '{expected}'.");
+    }
+
+    private static void RequireCountry(string actual, string expected)
+    {
+        if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+            throw new BcDevEnvException($"Application artifact country '{actual}' does not match requested country '{expected}'.");
+    }
+
+    private static void RequirePlatformBuild(ArtifactMetadata platform, ArtifactMetadata application)
+    {
+        if (Version.TryParse(platform.Platform, out var platformBuild) && Version.TryParse(application.Platform, out var appBuild)
+            && platformBuild != appBuild)
+            throw new BcDevEnvException($"Application artifact platform build '{appBuild}' does not match platform build '{platformBuild}'.");
     }
 
     private async Task<string> ExtractWithFallbackAsync(IReadOnlyList<Uri> sources, CancellationToken ct)
