@@ -124,6 +124,98 @@ function Receive-BcDevEnvUnstableTests {
     return $list[0].FullName
 }
 
+function Read-BcDevEnvUrlRange {
+    param(
+        [Parameter(Mandatory)] [string] $Uri,
+        [AllowNull()] [Nullable[long]] $From,
+        # The last byte offset, or the suffix length when From is null.
+        [Parameter(Mandatory)] [long] $To
+    )
+
+    $client = [System.Net.Http.HttpClient]::new()
+    $client.Timeout = [TimeSpan]::FromMinutes(5)
+    try {
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Uri)
+                $request.Headers.Range = [System.Net.Http.Headers.RangeHeaderValue]::new($From, $To)
+                $response = $client.SendAsync($request).GetAwaiter().GetResult()
+                if ([int]$response.StatusCode -ne 206) { throw "HTTP $([int]$response.StatusCode) instead of a partial response" }
+                return [pscustomobject]@{
+                    Bytes       = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                    TotalLength = [long]$response.Content.Headers.ContentRange.Length
+                }
+            }
+            catch {
+                if ($attempt -ge 3) { throw "Reading a byte range of '$(([uri]$Uri).GetLeftPart([UriPartial]::Path))' failed: $($_.Exception.Message)" }
+                Start-Sleep -Seconds (5 * $attempt)
+            }
+        }
+    }
+    finally { $client.Dispose() }
+}
+
+function Save-BcDevEnvArtifactLicense {
+    param(
+        [Parameter(Mandatory)] [string] $ArtifactUrl,
+        [Parameter(Mandatory)] [string] $Destination
+    )
+
+    # Reads only the zip directory and the license entry instead of the whole (1 GB+) artifact.
+    $display = ([uri]$ArtifactUrl).GetLeftPart([UriPartial]::Path)
+    $tail = (Read-BcDevEnvUrlRange -Uri $ArtifactUrl -From $null -To 65557).Bytes
+    $end = -1
+    for ($i = $tail.Length - 22; $i -ge 0; $i--) {
+        if ([BitConverter]::ToUInt32($tail, $i) -eq 0x06054b50) { $end = $i; break }
+    }
+    if ($end -lt 0) { throw "The application artifact '$display' is not a zip archive." }
+    $directorySize = [long][BitConverter]::ToUInt32($tail, $end + 12)
+    $directoryOffset = [long][BitConverter]::ToUInt32($tail, $end + 16)
+    if ($directoryOffset -eq [uint32]::MaxValue) { throw "The application artifact '$display' is a zip64 archive, which is not supported." }
+    $directory = (Read-BcDevEnvUrlRange -Uri $ArtifactUrl -From $directoryOffset -To ($directoryOffset + $directorySize - 1)).Bytes
+
+    $candidates = @()
+    $position = 0
+    while ($position + 46 -le $directory.Length -and [BitConverter]::ToUInt32($directory, $position) -eq 0x02014b50) {
+        $nameLength = [BitConverter]::ToUInt16($directory, $position + 28)
+        $name = [System.Text.Encoding]::UTF8.GetString($directory, $position + 46, $nameLength)
+        if (($name -split '/')[-1] -in @('Cronus.bclicense', 'Cronus.flf')) {
+            $candidates += [pscustomobject]@{
+                Name           = $name
+                Method         = [BitConverter]::ToUInt16($directory, $position + 10)
+                CompressedSize = [long][BitConverter]::ToUInt32($directory, $position + 20)
+                Size           = [long][BitConverter]::ToUInt32($directory, $position + 24)
+                Offset         = [long][BitConverter]::ToUInt32($directory, $position + 42)
+            }
+        }
+        $position += 46 + $nameLength + [BitConverter]::ToUInt16($directory, $position + 30) + [BitConverter]::ToUInt16($directory, $position + 32)
+    }
+    $entry = $candidates | Sort-Object { $_.Name -notlike '*.bclicense' } | Select-Object -First 1
+    if (-not $entry) { throw "The application artifact '$display' has no CRONUS license." }
+    if ($entry.Method -notin @(0, 8) -or $entry.CompressedSize -le 0) {
+        throw "The license '$($entry.Name)' in '$display' uses unsupported zip storage (method $($entry.Method))."
+    }
+
+    $header = (Read-BcDevEnvUrlRange -Uri $ArtifactUrl -From $entry.Offset -To ($entry.Offset + 29)).Bytes
+    if ([BitConverter]::ToUInt32($header, 0) -ne 0x04034b50) { throw "The license '$($entry.Name)' in '$display' has no local zip header." }
+    $dataOffset = $entry.Offset + 30 + [BitConverter]::ToUInt16($header, 26) + [BitConverter]::ToUInt16($header, 28)
+    $data = (Read-BcDevEnvUrlRange -Uri $ArtifactUrl -From $dataOffset -To ($dataOffset + $entry.CompressedSize - 1)).Bytes
+    if ($entry.Method -eq 8) {
+        $compressed = [System.IO.MemoryStream]::new($data)
+        $inflate = [System.IO.Compression.DeflateStream]::new($compressed, [System.IO.Compression.CompressionMode]::Decompress)
+        $output = [System.IO.MemoryStream]::new()
+        try { $inflate.CopyTo($output); $data = $output.ToArray() }
+        finally { $inflate.Dispose(); $compressed.Dispose(); $output.Dispose() }
+    }
+    if ($data.Length -ne $entry.Size) { throw "The license '$($entry.Name)' in '$display' is truncated." }
+
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    $path = Join-Path $Destination (($entry.Name -split '/')[-1])
+    [System.IO.File]::WriteAllBytes($path, $data)
+    Write-Host "Using the CRONUS license '$($entry.Name)' of the AL-Go application artifact '$display'."
+    return $path
+}
+
 function Get-BcDevEnvSetting {
     param(
         [AllowNull()] $Settings,

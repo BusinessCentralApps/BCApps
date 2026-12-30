@@ -89,6 +89,44 @@ Describe 'bcdevenv local actions' {
         $arguments | Should -Not -Contain '--allow-failures'
         $arguments | Should -Not -Contain '--password'
     }
+    It 'reads only the CRONUS license entry from the AL-Go application artifact' {
+        $stream = [IO.MemoryStream]::new()
+        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+        $writer = [IO.StreamWriter]::new($zip.CreateEntry('database/Cronus.bak').Open())
+        $writer.Write('database')
+        $writer.Dispose()
+        $script:license = [Text.Encoding]::Unicode.GetBytes(('CRONUS license ' * 200))
+        $entry = $zip.CreateEntry('Cronus.bclicense', [IO.Compression.CompressionLevel]::Optimal).Open()
+        $entry.Write($script:license, 0, $script:license.Length)
+        $entry.Dispose()
+        $zip.Dispose()
+        $script:artifact = $stream.ToArray()
+        Mock Read-BcDevEnvUrlRange -ModuleName BcDevEnvActions {
+            $first = if ($null -eq $From) { $script:artifact.Length - [Math]::Min($To, $script:artifact.Length) } else { $From }
+            $last = if ($null -eq $From) { $script:artifact.Length - 1 } else { $To }
+            [pscustomobject]@{ Bytes = [byte[]]$script:artifact[$first..$last]; TotalLength = $script:artifact.Length }
+        }
+
+        $path = Save-BcDevEnvArtifactLicense -ArtifactUrl 'https://artifacts.example/sandbox/30.0.1.0/w1' -Destination "$TestDrive\license"
+
+        Split-Path $path -Leaf | Should -Be 'Cronus.bclicense'
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) | Should -Be ([Convert]::ToBase64String($script:license))
+    }
+    It 'fails clearly when the application artifact has no CRONUS license' {
+        $stream = [IO.MemoryStream]::new()
+        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+        $zip.CreateEntry('manifest.json').Open().Dispose()
+        $zip.Dispose()
+        $script:artifact = $stream.ToArray()
+        Mock Read-BcDevEnvUrlRange -ModuleName BcDevEnvActions {
+            $first = if ($null -eq $From) { 0 } else { $From }
+            $last = if ($null -eq $From) { $script:artifact.Length - 1 } else { $To }
+            [pscustomobject]@{ Bytes = [byte[]]$script:artifact[$first..$last]; TotalLength = $script:artifact.Length }
+        }
+
+        { Save-BcDevEnvArtifactLicense -ArtifactUrl 'https://artifacts.example/sandbox/30.0.1.0/w1' -Destination "$TestDrive\none" } |
+            Should -Throw '*has no CRONUS license*'
+    }
     Context 'CLI result handling' {
         BeforeEach {
             $script:previousCli = $env:BCDEVENV_CLI

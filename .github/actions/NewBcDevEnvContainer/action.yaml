@@ -1,5 +1,5 @@
 name: New bcdevenv container
-description: Build an empty database image and start a healthy BC container
+description: Build an empty database image with the CRONUS license of the AL-Go artifact and start a healthy BC container
 inputs:
   project:
     description: AL-Go project path
