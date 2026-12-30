@@ -9,6 +9,7 @@ $version = (Get-Content (Join-Path $context.Root 'build\Packages.json') -Raw | C
 if ("$env:artifact" -notmatch '^https://') {
     throw 'DetermineArtifactUrl did not resolve the AL-Go application artifact that supplies the CRONUS license.'
 }
+Wait-BcDevEnvDocker
 $licenseFolder = Join-Path ([IO.Path]::GetTempPath()) "bcdevenv-license-$([guid]::NewGuid().ToString('N'))"
 try {
     $license = Save-BcDevEnvArtifactLicense -ArtifactUrl $env:artifact -Destination $licenseFolder

@@ -216,6 +216,28 @@ function Save-BcDevEnvArtifactLicense {
     return $path
 }
 
+# Hosted Windows runners occasionally start a job before the Docker service is running.
+function Wait-BcDevEnvDocker {
+    param([int] $TimeoutSeconds = 300, [int] $PollSeconds = 5)
+
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ($true) {
+        & docker version --format '{{.Server.Version}}' *> $null
+        if ($LASTEXITCODE -eq 0) { return }
+        $service = Get-Service -Name docker -ErrorAction SilentlyContinue
+        if (-not $service) { throw 'The Docker engine is not responding and no docker service is installed.' }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            throw "The Docker engine did not respond within $TimeoutSeconds seconds (docker service: $($service.Status))."
+        }
+        if ($service.Status -eq 'Stopped') {
+            Write-Host 'The Docker engine is not responding and the docker service is stopped; starting it.'
+            try { Start-Service -Name docker -ErrorAction Stop }
+            catch { Write-Host "Could not start the docker service yet: $($_.Exception.Message)" }
+        }
+        Start-Sleep -Seconds $PollSeconds
+    }
+}
+
 function Get-BcDevEnvSetting {
     param(
         [AllowNull()] $Settings,

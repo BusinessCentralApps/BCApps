@@ -127,6 +127,25 @@ Describe 'bcdevenv local actions' {
         { Save-BcDevEnvArtifactLicense -ArtifactUrl 'https://artifacts.example/sandbox/30.0.1.0/w1' -Destination "$TestDrive\none" } |
             Should -Throw '*has no CRONUS license*'
     }
+    It 'starts a stopped docker service and waits until the engine responds' {
+        $stubbed = -not (Get-Command docker -ErrorAction SilentlyContinue)
+        if ($stubbed) { function global:docker { } }
+        try {
+            $script:dockerCalls = 0
+            Mock docker -ModuleName BcDevEnvActions { $script:dockerCalls++; $global:LASTEXITCODE = if ($script:dockerCalls -lt 3) { 1 } else { 0 } }
+            Mock Get-Service -ModuleName BcDevEnvActions { [pscustomobject]@{ Status = 'Stopped' } }
+            Mock Start-Service -ModuleName BcDevEnvActions { }
+            Mock Start-Sleep -ModuleName BcDevEnvActions { }
+
+            Wait-BcDevEnvDocker -TimeoutSeconds 60
+
+            $script:dockerCalls | Should -Be 3
+            Should -Invoke Start-Service -ModuleName BcDevEnvActions -Times 2 -Exactly
+        }
+        finally {
+            if ($stubbed) { Remove-Item Function:\docker }
+        }
+    }
     Context 'CLI result handling' {
         BeforeEach {
             $script:previousCli = $env:BCDEVENV_CLI
