@@ -12,6 +12,30 @@ public sealed class V2TestServiceTests
     private const string AppId = "11111111-1111-1111-1111-111111111111";
 
     [Fact]
+    public async Task AllAppsCompleteIsolatedPassBeforeDisabledIsolationAndReuseDisabledCatalogs()
+    {
+        const string secondId = "22222222-2222-2222-2222-222222222222";
+        var fixture = new Fixture();
+        fixture.Apps.Installed =
+        [
+            new(AppId, "App A", "Example", "1.0.0.0"),
+            new(secondId, "App B", "Example", "1.0.0.0"),
+        ];
+        fixture.Files.Content["disabled.json"] = "[]";
+        var request = Request("Passed");
+        request.Values["app"] = [AppId, secondId];
+        request.Values["disabled-tests"] = ["disabled.json"];
+
+        var result = await fixture.Service.RunAsync("run", request);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(new[] { (AppId, 0), (secondId, 0), (AppId, 1), (secondId, 1) },
+            fixture.Preparation.PrepareCalls);
+        Assert.Equal(4, fixture.Preparation.EndCalls);
+        Assert.Equal(2, fixture.Files.ReadPaths.Count(p => p == "disabled.json"));
+    }
+
+    [Fact]
     public async Task DisabledIsExcludedAndListedFailureIsRetriedThenToleratedInJUnit()
     {
         var fixture = new Fixture();
@@ -257,11 +281,12 @@ public sealed class V2TestServiceTests
         public FakeTool Tool { get; }
         public FakePreparation Preparation { get; } = new();
         public FakeTargets Targets { get; } = new();
+        public FakeApps Apps { get; } = new();
         public TestService Service { get; }
         public Fixture(IProcessRunner? processes = null)
         {
             Tool = new FakeTool(Files);
-            Service = new TestService(Targets, Tool, new FakeApps(), Preparation, files: Files, processes: processes);
+            Service = new TestService(Targets, Tool, Apps, Preparation, files: Files, processes: processes);
         }
     }
 
@@ -273,14 +298,18 @@ public sealed class V2TestServiceTests
 
     private sealed class FakeApps : IAppPublisher
     {
+        public IReadOnlyList<AppDescriptor> Installed { get; set; } =
+            [new(AppId, "Example App", "Example", "1.0.0.0")];
         public Task<IReadOnlyList<AppDescriptor>> ListAsync(TargetConnection target, CommandRequest request) =>
-            Task.FromResult<IReadOnlyList<AppDescriptor>>([new(AppId, "Example App", "Example", "1.0.0.0")]);
+            Task.FromResult(Installed);
         public Task PublishAsync(string appPath, TargetConnection target, CommandRequest request) => Task.CompletedTask;
     }
 
     private sealed class FakePreparation : ITestPreparation
     {
         public List<int> Isolations { get; } = [];
+        public List<(string AppId, int Isolation)> PrepareCalls { get; } = [];
+        public int EndCalls { get; private set; }
         public int EnsureCalls { get; private set; }
         public Action? OnEnsure { get; set; }
         public Task<bool> EnsureAsync(TargetConnection target, CommandRequest request)
@@ -289,11 +318,16 @@ public sealed class V2TestServiceTests
             OnEnsure?.Invoke();
             return Task.FromResult(false);
         }
-        public Task EndAsync(TargetConnection target, CommandRequest request) => Task.CompletedTask;
+        public Task EndAsync(TargetConnection target, CommandRequest request)
+        {
+            EndCalls++;
+            return Task.CompletedTask;
+        }
         public Task<NavTestService.PreparedSuite> PrepareAsync(AppDescriptor app, TargetConnection target,
             CommandRequest request, int isolation, string disabledTestsJson)
         {
             Isolations.Add(isolation);
+            PrepareCalls.Add((app.Id, isolation));
             if (isolation == 1) return Task.FromResult(new NavTestService.PreparedSuite(new(), [], []));
             var codeunit = new NavTestService.PlannedCodeunit { CodeunitId = 50151, Name = "Example Tests", Run = true, Functions = 4 };
             var template = new TestRunResult();
@@ -366,12 +400,17 @@ public sealed class V2TestServiceTests
     {
         public Dictionary<string, string> Content { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> Directories { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> ReadPaths { get; } = [];
         public bool FileExists(string path) => Content.ContainsKey(path);
         public bool DirectoryExists(string path) => Directories.Contains(path);
         public IEnumerable<string> EnumerateFiles(string path, string pattern, bool recursive) => Content.Keys.Where(p =>
             p.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
             (recursive || Path.GetDirectoryName(p) == path)).ToArray();
-        public Task<string> ReadAsync(string path, CancellationToken cancellationToken) => Task.FromResult(Content[path]);
+        public Task<string> ReadAsync(string path, CancellationToken cancellationToken)
+        {
+            ReadPaths.Add(path);
+            return Task.FromResult(Content[path]);
+        }
         public Task WriteAsync(string path, string contents, CancellationToken cancellationToken)
         {
             Content[path] = contents;

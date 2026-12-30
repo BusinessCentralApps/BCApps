@@ -212,6 +212,10 @@ AL tool `runtests` executes in a **client session**, so TestPages work. Each bat
 is a fresh client session; use `--batch-size 1` for maximum codeunit separation.
 The transient batch-start HTTP 401 is retried. Company/test-category preparation
 and isolation selection are handled by the CLI.
+By default, all selected apps' isolated (`None`/`Codeunit`) tests run before any
+app's `Disabled`-isolation tests, matching BCApps phase order so committed data
+from non-isolated tests cannot affect later isolated tests. This isolation mode
+is separate from exclusion through DisabledTests catalogs.
 New companies run Company-Initialize (codeunit 2) when available. For
 `All`, `UnitTest`, and `AITest`, instances without Base Application continue with
 an explicit warning when that codeunit is absent. `IntegrationTest` and

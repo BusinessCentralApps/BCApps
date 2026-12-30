@@ -111,7 +111,7 @@ public sealed class CliApplication
                 Value("codeunit", "Codeunit filter, e.g. 130000..139999|50100."),
                 Many("method", "Test method name (repeatable)."),
                 Choice("test-type", "Test category.", "All", "UnitTest", "IntegrationTest", "Uncategorized", "AITest", "All"),
-                Value("required-isolation", "Required isolation filter; omitted runs both isolation passes."),
+                Value("required-isolation", "Required isolation filter; omitted runs all apps' isolated tests before Disabled-isolation tests."),
                 Many("disabled-tests", "DisabledTests JSON file or directory."),
                 Many("unstable-tests", "Unstable test JSON file or directory."),
                 Value("unstable-retries", "Retries for listed unstable failing methods.", "1"),

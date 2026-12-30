@@ -68,10 +68,15 @@ public sealed class TestService : ITestService
             var apps = await ResolveAppsAsync(target, active);
             var unstable = await UnstableTestCatalog.LoadAsync(active.GetAll("unstable-tests"), _files, deadline.Token);
             var permissionsMock = await _preparation.EnsureAsync(target, active);
+            var selections = new List<(AppDescriptor App, DisabledTestCatalog Disabled)>();
             foreach (var app in apps)
             {
                 var disabled = await LoadDisabledAsync(active.GetAll("disabled-tests"), app.Name, deadline.Token);
-                foreach (var isolation in IsolationPasses(active))
+                selections.Add((app, disabled));
+            }
+            foreach (var isolation in IsolationPasses(active))
+            {
+                foreach (var (app, disabled) in selections)
                 {
                     try
                     {
