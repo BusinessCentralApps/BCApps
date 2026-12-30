@@ -167,5 +167,14 @@ Describe 'bcdevenv local actions' {
             Mock dotnet -ModuleName BcDevEnvActions { $global:LASTEXITCODE = 0 }
             { Invoke-BcDevEnvCli -Arguments @('app', 'publish') } | Should -Throw '*no JSON*'
         }
+        It 'reports the failed apps of a partially failed publish before failing' {
+            Mock dotnet -ModuleName BcDevEnvActions {
+                $global:LASTEXITCODE = 1
+                '{"apps":[{"name":"A","version":"1.0.0.0","status":"installed","message":""},{"name":"B","version":"2.0.0.0","status":"failed","message":"Sync failed"}]}'
+            }
+            Mock Write-Host -ModuleName BcDevEnvActions { }
+            { Invoke-BcDevEnvCli -Arguments @('app', 'publish') } | Should -Throw '*exit 1*'
+            Should -Invoke Write-Host -ModuleName BcDevEnvActions -Times 1 -Exactly -ParameterFilter { $Object -eq '::error::Failed to publish B 2.0.0.0: Sync failed' }
+        }
     }
 }

@@ -13,10 +13,26 @@ function Invoke-BcDevEnvCli {
     $output = & dotnet $env:BCDEVENV_CLI @Arguments --output json --no-color
     $exitCode = $LASTEXITCODE
     if ($exitCode -notin $AllowedExitCodes) {
+        if ($output) { Write-BcDevEnvFailureResult ($output -join "`n") }
         throw "bcdevenv $($Arguments[0]) $($Arguments[1]) failed (exit $exitCode); see the CLI error above."
     }
     if (-not $output) { throw 'bcdevenv returned no JSON result.' }
     return [pscustomobject]@{ ExitCode = $exitCode; Result = ($output -join "`n" | ConvertFrom-Json) }
+}
+
+# Commands such as app publish report per-item failures in the JSON result rather than on stderr.
+function Write-BcDevEnvFailureResult {
+    param([Parameter(Mandatory)] [string] $Json)
+
+    try { $result = $Json | ConvertFrom-Json -ErrorAction Stop }
+    catch { Write-Host $Json; return }
+    $items = if ($result.PSObject.Properties['apps']) { @($result.apps) } else { @() }
+    $failed = @($items | Where-Object { $_.PSObject.Properties['status'] -and $_.status -eq 'failed' })
+    if (-not $failed.Count) { Write-Host ($result | ConvertTo-Json -Depth 10); return }
+    foreach ($app in $failed) {
+        Write-Host "::error::Failed to publish $($app.name) $($app.version): $($app.message)"
+    }
+    Write-Host "$($failed.Count) of $($items.Count) apps failed."
 }
 
 function Get-BcDevEnvContext {
