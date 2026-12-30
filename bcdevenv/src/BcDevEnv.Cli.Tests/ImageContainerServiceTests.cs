@@ -913,7 +913,10 @@ public sealed class ImageContainerServiceTests
     }
     private sealed class EmptyCatalog : IImageAppCatalog
     {
-        public IReadOnlyList<AppDescriptor> Read(string platform, string application) => [];
+        public Task<IReadOnlyList<AppDescriptor>> ReadAsync(string application, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<AppDescriptor>>([]);
+        public Task<IReadOnlyList<AppDescriptor>> ReadFilesAsync(IReadOnlyList<string> files, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<AppDescriptor>>([]);
     }
     private sealed class Scratch : IDisposable
     {

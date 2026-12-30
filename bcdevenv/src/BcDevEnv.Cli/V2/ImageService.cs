@@ -6,35 +6,23 @@ namespace BcDevEnv.Cli.V2;
 
 public interface IImageAppCatalog
 {
-    IReadOnlyList<AppDescriptor> Read(string platform, string application);
-    IReadOnlyList<AppDescriptor> ReadFiles(string platform, IReadOnlyList<string> files) =>
-        files.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase)
-            .SelectMany(directory => Read(platform, directory!))
-            .Where(app => files.Contains(app.Path, StringComparer.OrdinalIgnoreCase)).ToArray();
+    Task<IReadOnlyList<AppDescriptor>> ReadAsync(string application, CancellationToken cancellationToken);
+    Task<IReadOnlyList<AppDescriptor>> ReadFilesAsync(IReadOnlyList<string> files, CancellationToken cancellationToken);
 }
 
 public sealed class ImageAppCatalog : IImageAppCatalog
 {
-    public IReadOnlyList<AppDescriptor> Read(string platform, string application)
+    public Task<IReadOnlyList<AppDescriptor>> ReadAsync(string application, CancellationToken cancellationToken) =>
+        ReadFilesAsync(Directory.EnumerateFiles(application, "*.app", SearchOption.AllDirectories)
+            .Order(StringComparer.OrdinalIgnoreCase).ToArray(), cancellationToken);
+
+    public async Task<IReadOnlyList<AppDescriptor>> ReadFilesAsync(IReadOnlyList<string> files,
+        CancellationToken cancellationToken)
     {
-        Paths.UsePlatform(platform);
-        using var rs = new NavRunspace();
-        rs.ImportManagementModules();
+        var reader = new AppMetadataReader();
         var apps = new List<AppDescriptor>();
-        foreach (var file in Directory.EnumerateFiles(application, "*.app", SearchOption.AllDirectories).Order(StringComparer.OrdinalIgnoreCase))
-        {
-            var info = rs.Invoke("Get-NAVAppInfo", new Dictionary<string, object?> { ["Path"] = file }).Single();
-            string Field(string name) => info.Properties[name]?.Value?.ToString() ?? "";
-            var dependencies = new List<AppDependency>();
-            if (info.Properties["Dependencies"]?.Value is System.Collections.IEnumerable values)
-                foreach (var value in values)
-                {
-                    var dependency = System.Management.Automation.PSObject.AsPSObject(value);
-                    string D(string name) => dependency.Properties[name]?.Value?.ToString() ?? "";
-                    dependencies.Add(new(D("AppId"), D("Name"), D("Publisher"), D("Version")));
-                }
-            apps.Add(new(Field("AppId"), Field("Name"), Field("Publisher"), Field("Version"), file, dependencies));
-        }
+        foreach (var file in files)
+            apps.Add(await reader.ReadAsync(file, cancellationToken));
         return apps;
     }
 }
@@ -85,9 +73,9 @@ public sealed class ImageService : IImageService
         Log.Info($"Artifacts ready for BC {artifact.Version}/{artifact.Country}; resolving application dependencies...");
         var selection = request.GetOr("apps", "none");
         var customFiles = NavAppService.ResolveAppFiles(request.GetAll("app-file"));
-        var custom = customFiles.Count > 0 ? catalog.ReadFiles(artifact.Platform, customFiles) : [];
+        var custom = customFiles.Count > 0 ? await catalog.ReadFilesAsync(customFiles, ct) : [];
         var available = selection.Equals("none", StringComparison.OrdinalIgnoreCase) && custom.Count == 0
-            ? [] : catalog.Read(artifact.Platform, artifact.Application).Concat(custom).ToArray();
+            ? [] : (await catalog.ReadAsync(artifact.Application, ct)).Concat(custom).ToArray();
         if (!selection.Equals("none", StringComparison.OrdinalIgnoreCase) && available.Length == 0)
             throw new BcDevEnvException("The matching application artifact contains no Microsoft .app packages.");
         var selectedNames = selection.Equals("none", StringComparison.OrdinalIgnoreCase) ? "" : selection;

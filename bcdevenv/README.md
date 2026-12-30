@@ -82,6 +82,8 @@ Run `bcdevenv <group> <command> --help` for every option and default.
 Additional image provisioning options preserve CI use cases: repeatable
 `--app-file` for custom packages, `--company`, `--evaluation-company`,
 `--company-codeunit id[:method]` and `--server-setting key=value`.
+`--app-file` packages use the same NAVX manifest reader as `app publish`,
+including explicit minimum versions and implicit Microsoft Application ordering.
 Explicit artifact URLs may select `/platform` or a country application artifact.
 The other artifact is resolved at the same four-component artifact version and
 requested country. Numeric `manifest.platform` is the server build, not the URL
@@ -197,6 +199,9 @@ otherwise the pinned/requested package is cached under `BCDEVENV_CACHE`.
 The companion runner selects tests and resets application area, permissions mock,
 work date, random seed, single-instance state and last error between codeunits.
 Optional integration parts are compiled against installed test libraries.
+The generated runner uses the System Application major version's platform
+minimum (for example `30.0.0.0`), not its application build version. Explicit
+app dependencies still use their installed versions.
 If the Microsoft Test Runner is missing, its dependency closure is acquired from
 an official application artifact matching the target platform exactly and
 published automatically. `BCDEVENV_TEST_ARTIFACT_URL` supplies an authorized

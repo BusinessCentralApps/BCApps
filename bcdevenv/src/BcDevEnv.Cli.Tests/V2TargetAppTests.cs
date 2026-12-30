@@ -122,6 +122,15 @@ public sealed class V2TargetAppTests
         Assert.Single(application.Dependencies!);
         Assert.Equal([SecondId, applicationId, FirstId],
             AppMetadataReader.OrderAndValidate([consumer, application, foundation], []).Select(a => a.Id));
+        var foundationPath = await WriteAppAsync(directory.Path, SecondId, manifest: $"""
+            <Package><App Id="{SecondId}" Name="Base Application" Publisher="Microsoft"
+                Version="30.0.0.0" /></Package>
+            """);
+        var imageApps = await new ImageAppCatalog().ReadFilesAsync(
+            [consumer.Path!, application.Path!, foundationPath], CancellationToken.None);
+        Assert.Equal([SecondId, applicationId, FirstId],
+            ImageService.SelectApps(imageApps, "Manufacturing").Select(a => a.Id));
+        Assert.Equal("30.0.0.0", Assert.Single(imageApps.Single(a => a.Id == applicationId).Dependencies!).Version);
         Assert.Throws<UsageException>(() => AppMetadataReader.OrderAndValidate(
             [consumer, application with { Version = "29.0.0.0" }, foundation], []));
         Assert.Single(AppMetadataReader.OrderAndValidate([consumer], []));

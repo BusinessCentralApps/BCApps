@@ -32,7 +32,10 @@ public sealed class V2TestPreparationTests
         Assert.Equal("downloadsymbols", tool.Commands[0]);
         var manifest = Assert.IsType<JsonObject>(processes.Manifest);
         Assert.Equal("Cloud", manifest["target"]!.GetValue<string>());
-        Assert.Equal("30.0.123.0", manifest["platform"]!.GetValue<string>());
+        Assert.Equal("30.0.0.0", manifest["platform"]!.GetValue<string>());
+        Assert.Contains(manifest["dependencies"]!.AsArray(), d =>
+            d!["name"]!.GetValue<string>() == "System Application" &&
+            d["version"]!.GetValue<string>() == "30.0.60031.0");
         Assert.Contains(manifest["dependencies"]!.AsArray(), d => d!["name"]!.GetValue<string>() == "Permissions Mock");
         Assert.Equal(new[] { "CreateCompany", "InitializeTestData", "CreateCompany", "InitializeTestData" }, http.Calls);
         Assert.All(http.Tokens, token => Assert.Equal("Bearer test-token", token));
@@ -123,7 +126,7 @@ public sealed class V2TestPreparationTests
         public int Publications { get; private set; }
         private readonly List<AppDescriptor> _installed =
         [
-            new("63ca2fa4-4f03-4f2b-a480-172fef340d3f", "System Application", "Microsoft", "30.0.123.0"),
+            new("63ca2fa4-4f03-4f2b-a480-172fef340d3f", "System Application", "Microsoft", "30.0.60031.0"),
             new("23de40a6-dfe8-4f80-80db-d70f83ce8caf", "Test Runner", "Microsoft", "30.0.123.0"),
             new("22222222-2222-2222-2222-222222222222", "Permissions Mock", "Microsoft", "30.0.123.0"),
         ];

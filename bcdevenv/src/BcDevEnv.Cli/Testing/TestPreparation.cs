@@ -46,7 +46,7 @@ public sealed class TestPreparation(IAlToolService tool, IAppPublisher apps, ITe
                 dependency!["version"] = installedApp.Version;
             }
             var system = installed.First(a => a.Id.Equals("63ca2fa4-4f03-4f2b-a480-172fef340d3f", StringComparison.OrdinalIgnoreCase));
-            manifest["platform"] = system.Version;
+            manifest["platform"] = $"{Version.Parse(system.Version).Major}.0.0.0";
             manifest["target"] = target.IsCloud ? "Cloud" : "OnPrem";
             var optionalRoot = Path.Combine(Path.GetDirectoryName(source)!, "testrunner-optional");
             foreach (var (part, name) in OptionalParts)
