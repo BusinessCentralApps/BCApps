@@ -75,7 +75,7 @@ Run `bcdevenv <group> <command> --help` for every option and default.
 | `container remove <name>` | `--force` when running. |
 | `container list` | Lists bcdevenv containers. |
 | `container logs <name>` | `--follow` for continued logs. |
-| `app publish <path>...` | Files, directories or globs; deterministic dependency order; verifies missing dependencies before publishing. `--no-install`, `--sync-mode add\|forcesync\|clean\|development`, `--skip-installed false`, `--force`. Same installed ID/version is skipped by default. |
+| `app publish <path>...` | Files, directories or globs; deterministic dependency order; verifies missing explicit dependencies before publishing. A manifest's `Application` version also orders its app after a supplied Microsoft Application package and validates that input version; when not supplied, the server validates this implicit requirement. `Platform` does not create an app dependency. `--no-install`, `--sync-mode add\|forcesync\|clean\|development`, `--skip-installed false`, `--force`. Same installed ID/version is skipped by default. |
 | `app list` | Lists installed apps on the selected target. |
 | `test run` | Repeatable `--app path\|id`, `--codeunit` filter, repeatable `--method`, `--test-type UnitTest\|IntegrationTest\|Uncategorized\|AITest\|All`, `--required-isolation`, repeatable `--disabled-tests`/`--unstable-tests`, `--unstable-retries 1`, `--results TestResults.xml`, `--suite-name`, `--batch-size 20` (1..50), `--timeout 4h`, `--allow-failures`. Sets up the companion runner, executes tests in AL tool client sessions, and writes merged JUnit XML. |
 

@@ -44,7 +44,8 @@ public interface ITargetResolver
 
 public sealed record AppDescriptor(string Id, string Name, string Publisher, string Version,
     string? Path = null, IReadOnlyList<AppDependency>? Dependencies = null);
-public sealed record AppDependency(string Id, string Name, string Publisher, string Version);
+public sealed record AppDependency(string Id, string Name, string Publisher, string Version,
+    bool IsImplicit = false);
 
 public interface IAlToolService
 {

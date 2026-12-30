@@ -7,6 +7,8 @@ namespace BcDevEnv.Cli.V2;
 
 public sealed class AppMetadataReader
 {
+    private const string ApplicationId = "c1335042-3002-4257-bf8a-75c898ccb1b8";
+
     public async Task<AppDescriptor> ReadAsync(string path, CancellationToken cancellationToken = default)
     {
         try
@@ -54,7 +56,12 @@ public sealed class AppMetadataReader
         var version = Version.Parse(Value(app, "Version")).ToString();
         var dependencies = document.Descendants().Where(e => e.Name.LocalName == "Dependency")
             .Select(e => new AppDependency(Guid.Parse(Value(e, "Id")).ToString(), Value(e, "Name"),
-                Value(e, "Publisher"), Version.Parse(Value(e, "MinVersion", "Version")).ToString())).ToArray();
+                Value(e, "Publisher"), Version.Parse(Value(e, "MinVersion", "Version")).ToString())).ToList();
+        var application = app.Attributes().FirstOrDefault(a =>
+            a.Name.LocalName.Equals("Application", StringComparison.OrdinalIgnoreCase))?.Value;
+        if (!string.IsNullOrWhiteSpace(application) && id != ApplicationId)
+            dependencies.Add(new(ApplicationId, "Application", "Microsoft",
+                Version.Parse(application).ToString(), IsImplicit: true));
         return new(id, Value(app, "Name"), Value(app, "Publisher"), version, path, dependencies);
     }
 
@@ -114,7 +121,7 @@ public sealed class AppMetadataReader
                         throw new UsageException($"'{app.Name}' requires '{dependency.Name}' >= {dependency.Version}, but input version is {supplied.Version}.");
                     Visit(supplied);
                 }
-                else if (!installed.Any(a => a.Id.Equals(dependency.Id, StringComparison.OrdinalIgnoreCase) &&
+                else if (!dependency.IsImplicit && !installed.Any(a => a.Id.Equals(dependency.Id, StringComparison.OrdinalIgnoreCase) &&
                              Version.Parse(a.Version) >= Version.Parse(dependency.Version)))
                     throw new UsageException($"'{app.Name}' requires missing dependency '{dependency.Name}' ({dependency.Id}) >= {dependency.Version}. Supply its package or install it on the target first.");
             }

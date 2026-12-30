@@ -102,6 +102,46 @@ public sealed class V2TargetAppTests
     }
 
     [Fact]
+    public async Task Manifest_application_attribute_orders_consumer_after_application_and_base()
+    {
+        using var directory = new TestDirectory();
+        const string applicationId = "c1335042-3002-4257-bf8a-75c898ccb1b8";
+        var consumer = await new AppMetadataReader().ReadAsync(await WriteAppAsync(directory.Path, FirstId, manifest: $"""
+            <Package><App Id="{FirstId}" Name="Manufacturing" Publisher="Microsoft"
+                Version="30.0.0.0" Application="30.0.0.0" Platform="99.0.0.0" /></Package>
+            """));
+        var application = await new AppMetadataReader().ReadAsync(await WriteAppAsync(directory.Path, applicationId, manifest: $"""
+            <Package><App Id="{applicationId}" Name="Application" Publisher="Microsoft"
+                Version="30.0.0.0" Application="30.0.0.0" />
+                <Dependency Id="{SecondId}" Name="Base Application" Publisher="Microsoft" MinVersion="30.0.0.0" />
+            </Package>
+            """));
+        var foundation = new AppDescriptor(SecondId, "Base Application", "Microsoft", "30.0.0.0");
+        var dependency = Assert.Single(consumer.Dependencies!);
+        Assert.Equal(new(applicationId, "Application", "Microsoft", "30.0.0.0", IsImplicit: true), dependency);
+        Assert.Single(application.Dependencies!);
+        Assert.Equal([SecondId, applicationId, FirstId],
+            AppMetadataReader.OrderAndValidate([consumer, application, foundation], []).Select(a => a.Id));
+        Assert.Throws<UsageException>(() => AppMetadataReader.OrderAndValidate(
+            [consumer, application with { Version = "29.0.0.0" }, foundation], []));
+        Assert.Single(AppMetadataReader.OrderAndValidate([consumer], []));
+        Assert.Single(AppMetadataReader.OrderAndValidate([consumer], [application]));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task Empty_application_and_platform_attributes_do_not_add_dependencies(string application)
+    {
+        using var directory = new TestDirectory();
+        var app = await new AppMetadataReader().ReadAsync(await WriteAppAsync(directory.Path, FirstId, manifest: $"""
+            <Package><App Id="{FirstId}" Name="App" Publisher="Publisher"
+                Version="30.0.0.0" Application="{application}" Platform="99.0.0.0" /></Package>
+            """));
+        Assert.Empty(app.Dependencies!);
+    }
+
+    [Fact]
     public void Rejects_empty_glob_and_duplicate_app_ids()
     {
         using var directory = new TestDirectory();
@@ -894,7 +934,8 @@ public sealed class V2TargetAppTests
         return request;
     }
 
-    private static async Task<string> WriteAppAsync(string directory, string id, string? dependency = null)
+    private static async Task<string> WriteAppAsync(string directory, string id, string? dependency = null,
+        string? manifest = null)
     {
         var path = System.IO.Path.Combine(directory, id + ".app");
         using var payload = new MemoryStream();
@@ -902,7 +943,7 @@ public sealed class V2TargetAppTests
         {
             var entry = zip.CreateEntry("NavxManifest.xml");
             await using var content = entry.Open();
-            var xml = $$"""
+            var xml = manifest ?? $$"""
                 <Package xmlns="http://schemas.microsoft.com/nav/2015/package">
                   <App Id="{{id}}" Name="App" Publisher="Publisher" Version="2.0.0.0"/>
                   <Dependencies>{{(dependency is null ? "" : $"<Dependency Id=\"{dependency}\" Name=\"Foundation\" Publisher=\"Publisher\" MinVersion=\"1.0.0.0\"/>")}}</Dependencies>
