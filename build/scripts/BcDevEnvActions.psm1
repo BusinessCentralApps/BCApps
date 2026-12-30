@@ -254,6 +254,15 @@ function Wait-BcDevEnvDocker {
     }
 }
 
+# Like AL-Go's build containers, the task scheduler is off unless enableTaskScheduler is set:
+# job queue and background sessions commit outside test isolation and leak data across codeunits.
+function Get-BcDevEnvImageServerSettingArguments {
+    param([AllowNull()] $Settings)
+
+    $enable = [bool](Get-BcDevEnvSetting $Settings enableTaskScheduler $false)
+    return @('--server-setting', "EnableTaskScheduler=$($enable.ToString().ToLowerInvariant())")
+}
+
 function Get-BcDevEnvSetting {
     param(
         [AllowNull()] $Settings,

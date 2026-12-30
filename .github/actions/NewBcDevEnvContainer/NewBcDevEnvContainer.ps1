@@ -13,8 +13,9 @@ Wait-BcDevEnvDocker
 $licenseFolder = Join-Path ([IO.Path]::GetTempPath()) "bcdevenv-license-$([guid]::NewGuid().ToString('N'))"
 try {
     $license = Save-BcDevEnvArtifactLicense -ArtifactUrl $env:artifact -Destination $licenseFolder
-    $image = Invoke-BcDevEnvCli @('image', 'build', '--version', $version, '--country', $context.Country,
-        '--apps', 'none', '--license', $license, '--tag', $env:BCDEVENV_IMAGE, '--isolation', 'process')
+    $image = Invoke-BcDevEnvCli (@('image', 'build', '--version', $version, '--country', $context.Country,
+        '--apps', 'none', '--license', $license, '--tag', $env:BCDEVENV_IMAGE, '--isolation', 'process') +
+        (Get-BcDevEnvImageServerSettingArguments $context.Settings))
 }
 finally {
     Remove-Item -LiteralPath $licenseFolder -Recurse -Force -ErrorAction SilentlyContinue

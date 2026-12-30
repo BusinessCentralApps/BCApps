@@ -28,6 +28,10 @@ Describe 'bcdevenv local actions' {
         $context.RunTests | Should -BeFalse
         $context.Country | Should -Be 'w1'
     }
+    It 'disables the task scheduler in the image unless enableTaskScheduler is set' {
+        Get-BcDevEnvImageServerSettingArguments ([pscustomobject]@{}) | Should -Be @('--server-setting', 'EnableTaskScheduler=false')
+        Get-BcDevEnvImageServerSettingArguments ([pscustomobject]@{ enableTaskScheduler = $true }) | Should -Be @('--server-setting', 'EnableTaskScheduler=true')
+    }
     It 'rejects unsupported Legacy and RU execution rather than reporting success' {
         $env:Settings = '{"workspaceCompilation":{"enabled":true},"testType":"Legacy"}'
         { Get-BcDevEnvContext '.' } | Should -Throw '*Legacy*'

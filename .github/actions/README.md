@@ -20,6 +20,8 @@ Settings:
 | `bcdevenvAlToolBatchSize` | `1` | Fresh AL tool session per test codeunit |
 | `bcdevenvAppTestTimeoutMinutes` | `240` | CLI test-run timeout |
 | `bcdevenvUnstableTests` | `[]` | Additional repository-relative unstable-test JSON files |
+| `enableTaskScheduler` | `false` | AL-Go setting; baked into the image as the `EnableTaskScheduler` server setting so job queue and background sessions cannot commit outside test isolation |
+| `memoryLimit` | `16G` | AL-Go setting; container memory limit |
 
 `src/UnstableTests/unstable-tests.json`, if present, is also passed. The CLI applies disabled-test filtering before execution, retries listed unstable failures, preserves unlisted failures, and produces the JUnit report used by existing artifact uploads and `AnalyzeTests`.
 
