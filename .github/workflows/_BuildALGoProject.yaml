@@ -211,33 +211,39 @@ jobs:
           [System.IO.File]::WriteAllText($needsContextPath, $nc.Trim())
           Add-Content -Encoding UTF8 -Path $env:GITHUB_ENV -Value "NeedsContext=$needsContextPath"
 
-      - name: Build
-        uses: microsoft/AL-Go/Actions/RunPipeline@ea8d8a61e8d3968406c09635951edb7f0f95200a
+      - name: Setup bcdevenv
+        id: bcdevenv
+        uses: ./.github/actions/SetupBcDevEnv
         if: steps.DetermineBuildProject.outputs.BuildIt == 'True'
-        env:
-          Secrets: '${{ steps.ReadSecrets.outputs.Secrets }}'
-          BuildMode: ${{ inputs.buildMode }}
-          NeedsContext: ${{ env.NeedsContext }}
         with:
-          shell: ${{ inputs.shell }}
-          artifact: ${{ env.artifact }}
           project: ${{ inputs.project }}
-          buildMode: ${{ inputs.buildMode }}
-          installAppsJson: ${{ steps.DownloadProjectDependencies.outputs.DownloadedApps }}
-          installTestAppsJson: ${{ steps.DownloadProjectDependencies.outputs.DownloadedTestApps }}
-          baselineWorkflowRunId: ${{ inputs.baselineWorkflowRunId }}
-          baselineWorkflowSHA: ${{ inputs.baselineWorkflowSHA }}
-          previousAppsPath: ${{ steps.DownloadPreviousRelease.outputs.PreviousAppsPath }}
+          build-mode: ${{ inputs.buildMode }}
+
+      - name: New empty-database container
+        uses: ./.github/actions/NewBcDevEnvContainer
+        if: steps.bcdevenv.outputs.enabled == 'true'
+        with:
+          project: ${{ inputs.project }}
+
+      - name: Publish apps
+        uses: ./.github/actions/PublishBcDevEnvApps
+        if: steps.bcdevenv.outputs.enabled == 'true'
+        with:
+          project: ${{ inputs.project }}
+          install-apps-json: ${{ steps.DownloadProjectDependencies.outputs.DownloadedApps }}
+          install-test-apps-json: ${{ steps.DownloadProjectDependencies.outputs.DownloadedTestApps }}
 
       - name: Run Tests
-        uses: microsoft/AL-Go/Actions/RunTests@ea8d8a61e8d3968406c09635951edb7f0f95200a
-        if: steps.DetermineBuildProject.outputs.BuildIt == 'True' && env.runTestsInSeparateAction == 'True'
-        env:
-          Secrets: '${{ steps.ReadSecrets.outputs.Secrets }}'
+        uses: ./.github/actions/RunBcDevEnvTests
+        if: steps.bcdevenv.outputs.enabled == 'true' && env.doNotRunTests != 'True'
         with:
-          shell: ${{ inputs.shell }}
           project: ${{ inputs.project }}
-          installTestAppsJson: ${{ steps.DownloadProjectDependencies.outputs.DownloadedTestApps }}
+          token: ${{ github.token }}
+
+      - name: Remove bcdevenv container
+        uses: ./.github/actions/RemoveBcDevEnvContainer
+        if: always() && env.BCDEVENV_CONTAINER != ''
+        continue-on-error: true
 
       - name: Sign
         id: sign
@@ -391,6 +397,7 @@ jobs:
 
       - name: Cleanup
         if: always() && steps.DetermineBuildProject.outputs.BuildIt == 'True'
+        continue-on-error: true
         uses: microsoft/AL-Go/Actions/PipelineCleanup@ea8d8a61e8d3968406c09635951edb7f0f95200a
         with:
           shell: ${{ inputs.shell }}

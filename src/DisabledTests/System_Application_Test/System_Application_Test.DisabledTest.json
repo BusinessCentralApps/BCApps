@@ -174,6 +174,12 @@
     "scope": "BCApps"
   },
   {
+    "codeunitId": 130052,
+    "codeunitName": "Business Skill UI Test",
+    "method": "SkillCardActivationOnCloseRequiresText",
+    "scope": "BCApps"
+  },
+  {
     "codeunitId": 130130,
     "codeunitName": "MCP Config Test",
     "method": "TestCreateConfiguration",
@@ -1484,6 +1490,12 @@
     "codeunitId": 135030,
     "codeunitName": "Temp Blob Test",
     "method": "ReadFromFieldRefTest",
+    "scope": "BCApps"
+  },
+  {
+    "codeunitId": 135033,
+    "codeunitName": "Password Dialog Test",
+    "method": "OpenPasswordChangeDialogWithCurrentPasswordEmptyTest",
     "scope": "BCApps"
   },
   {

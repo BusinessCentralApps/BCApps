@@ -13,8 +13,16 @@ codeunit 139979 "Qlty. Permission Test Fixture"
         UserSecurityIds: Dictionary of [Code[20], Guid];
 
     procedure GetUserSecurityId(RoleID: Code[20]): Guid
+    var
+        TestUser: Record User;
+        UserSecurityId: Guid;
     begin
-        exit(UserSecurityIds.Get(RoleID));
+        // The subscribers below create the users only when the Test Runner runs the codeunit. Other test runners
+        // raise no Test Runner - Mgt events, so create the user on first use, and again when a rollback removed it.
+        if UserSecurityIds.Get(RoleID, UserSecurityId) then
+            if TestUser.Get(UserSecurityId) then
+                exit(UserSecurityId);
+        exit(CreateUser(RoleID));
     end;
 
     [EventSubscriber(ObjectType::Codeunit, Codeunit::"Test Runner - Mgt", 'OnBeforeCodeunitRun', '', false, false)]
@@ -50,7 +58,7 @@ codeunit 139979 "Qlty. Permission Test Fixture"
         Commit();
     end;
 
-    local procedure CreateUser(RoleID: Code[20])
+    local procedure CreateUser(RoleID: Code[20]): Guid
     var
         TestUser: Record User;
         AggregatePermissionSet: Record "Aggregate Permission Set";
@@ -63,6 +71,7 @@ codeunit 139979 "Qlty. Permission Test Fixture"
         AggregatePermissionSet.FindFirst();
         AggregatePermissionSet.SetRecFilter();
         UserPermissions.AssignPermissionSets(TestUser."User Security ID", '', AggregatePermissionSet);
-        UserSecurityIds.Add(RoleID, TestUser."User Security ID");
+        UserSecurityIds.Set(RoleID, TestUser."User Security ID");
+        exit(TestUser."User Security ID");
     end;
 }

@@ -1,0 +1,14 @@
+<Project>
+  <Target Name="SetBcDevEnvRevision" BeforeTargets="AddSourceRevisionToInformationalVersion"
+          Condition="'$(SourceRevisionId)' == ''">
+    <Exec Command="git -C &quot;$(MSBuildThisFileDirectory)&quot; rev-parse HEAD"
+          ConsoleToMSBuild="true" IgnoreExitCode="true"
+          StandardOutputImportance="Low" StandardErrorImportance="Low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_BcDevEnvRevision" />
+      <Output TaskParameter="ExitCode" PropertyName="_BcDevEnvGitExitCode" />
+    </Exec>
+    <PropertyGroup Condition="'$(_BcDevEnvGitExitCode)' == '0'">
+      <SourceRevisionId>@(_BcDevEnvRevision)</SourceRevisionId>
+    </PropertyGroup>
+  </Target>
+</Project>

@@ -1,0 +1,18 @@
+name: Run bcdevenv tests
+description: Apply BCApps test buckets, disabled tests and unstable test tolerance
+inputs:
+  project:
+    description: AL-Go project path
+    required: true
+  token:
+    description: Workflow token used only to read the upstream unstable tests artifact
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        BCDEVENV_PROJECT: ${{ inputs.project }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        & "$env:GITHUB_ACTION_PATH\RunBcDevEnvTests.ps1" -Project $env:BCDEVENV_PROJECT

@@ -1,0 +1,10 @@
+{
+  "tests": [
+    {
+      "extensionId": "b9e7e64b-0a36-46f3-89bd-580f8da67181",
+      "codeunitId": 50151,
+      "codeunitName": "BcDevEnv Integration Tests",
+      "testMethod": "DeliberatelyUnstable"
+    }
+  ]
+}
